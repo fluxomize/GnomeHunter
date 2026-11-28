@@ -1,4 +1,5 @@
--- GnomeHunter v2.8.2 - hotfix: SafeChat envolto em pcall (não quebra mais em falha de SendChatMessage)
+-- GnomeHunter v2.8.3 - suíte de testes de regressão + fix do throttle do SafeChat
+--                     (primeira falha logo após login não aparecia por causa de GetTime()≈0)
 -- Estratégia de kill baseada no Spy (WoW Forever / Interface 16001)
 
 local BOOT = CreateFrame("Frame")
@@ -11,7 +12,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- Constantes
     -- =================================================================
     local ADDON_PREFIX   = "GNMHUNT"
-    local VERSION        = "2.8.2"
+    local VERSION        = "2.8.3"
     local BOUNTY_BONUS   = 10    -- pontos extras pelo bounty de player
     local GUILD_BONUS    = 1     -- pontos extras por matar qualquer um da guild bounty
     local ALERT_COOLDOWN = 60    -- segundos entre alertas do mesmo nome
@@ -288,6 +289,10 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- time(table) do Lua interpreta a tabela como LOCAL (do SO) e devolve epoch UTC.
     -- Essa helper interpreta a tabela como UTC devolvendo epoch UTC, independente do SO.
     --
+    -- SE MUDAR ESSA FUNÇÃO (ou ParseBRTDateTime / FormatBRT / FormatDuration),
+    -- ATUALIZE TAMBÉM tests/lib/time_impl.lua. O CI em
+    -- .github/workflows/tests.yml roda os testes de regressão em cada push/PR.
+    --
     -- Dedução:
     --   time()                     = epoch UTC atual
     --   time(date("!*t"))          = tabela UTC atual, interpretada como LOCAL
@@ -424,7 +429,13 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- bloqueado, tainting em certos contextos) não quebra mais o RegisterKill /
     -- PublishRankingToGuild / qualquer caminho que publica na guild. O erro real é
     -- registrado no chat local, pra diagnóstico.
-    local lastSafeChatErrorPrintAt = 0
+    --
+    -- SE MUDAR ESSA FUNÇÃO, ATUALIZE TAMBÉM tests/lib/safechat_impl.lua.
+    -- O CI em .github/workflows/tests.yml roda os testes de regressão em cada push/PR.
+    -- -math.huge garante que a primeira falha sempre imprime, mesmo logo após
+    -- o login (quando GetTime() ainda é 0 ou perto disso). Antes era 0, o que
+    -- fazia a primeira falha ser throttled se GetTime() < 10.
+    local lastSafeChatErrorPrintAt = -math.huge
     local function SafeChat(msg, channel)
         if not msg then return end
         msg = tostring(msg):gsub("|", "||")
