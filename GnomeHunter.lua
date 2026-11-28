@@ -1,5 +1,6 @@
--- GnomeHunter v2.8.3 - suíte de testes de regressão + fix do throttle do SafeChat
---                     (primeira falha logo após login não aparecia por causa de GetTime()≈0)
+-- GnomeHunter v2.8.4 - hotfix: Forever bloqueia SendChatMessage em callbacks async.
+--                     Publish envia tudo síncrono; kill announce vai pra fila e é
+--                     descarregada na próxima interação do usuário (hardware event).
 -- Estratégia de kill baseada no Spy (WoW Forever / Interface 16001)
 
 local BOOT = CreateFrame("Frame")
@@ -12,7 +13,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- Constantes
     -- =================================================================
     local ADDON_PREFIX   = "GNMHUNT"
-    local VERSION        = "2.8.3"
+    local VERSION        = "2.8.4"
     local BOUNTY_BONUS   = 10    -- pontos extras pelo bounty de player
     local GUILD_BONUS    = 1     -- pontos extras por matar qualquer um da guild bounty
     local ALERT_COOLDOWN = 60    -- segundos entre alertas do mesmo nome
@@ -726,6 +727,40 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     end
 
     local lastDumpTo = {}  -- [sender] = GetTime() do último dump enviado
+
+    -- =================================================================
+    -- Buffer de anúncios pendentes
+    --
+    -- O WoW Forever bloqueia SendChatMessage chamado de callbacks assíncronos
+    -- e handlers de eventos (PARTY_KILL etc.) como anti-bot. Só funciona em
+    -- hardware event (teclado/mouse do usuário). Então acumulamos os
+    -- anúncios de kill aqui e descarregamos na próxima ação do usuário:
+    -- qualquer slash /gnomo, qualquer clique nos botões da UI.
+    -- =================================================================
+    local pendingAnnouncements = {}  -- array de { msg }
+    local PENDING_MAX = 50           -- descarta mais antigos se ultrapassar
+
+    local function QueueAnnouncement(msg)
+        table.insert(pendingAnnouncements, msg)
+        while #pendingAnnouncements > PENDING_MAX do
+            table.remove(pendingAnnouncements, 1)
+        end
+    end
+
+    local function FlushPendingAnnouncements()
+        if #pendingAnnouncements == 0 then return end
+        if not IsInGuild() then return end
+        if not GnomeHunterDB.opts.announce then
+            -- usuário desligou o announce: descarta o buffer silenciosamente
+            pendingAnnouncements = {}
+            return
+        end
+        local sent = pendingAnnouncements
+        pendingAnnouncements = {}
+        for _, msg in ipairs(sent) do
+            SafeChat(msg, "GUILD")
+        end
+    end
     local function SendFullRanking(target)
         local now = GetTime()
         if lastDumpTo[target] and now - lastDumpTo[target] < SYNC_COOLDOWN then return end
@@ -931,7 +966,9 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             BroadcastMyEventScore(activeId)
         end
 
-        -- Anuncia o kill no chat da guild
+        -- Enfileira o anúncio do kill. O envio pra guild é feito na próxima
+        -- interação do usuário (hardware event) porque o Forever bloqueia
+        -- SendChatMessage chamado de PARTY_KILL (não é hardware).
         if GnomeHunterDB.opts.announce and IsInGuild() then
             local me = playerName or "Alguém"
             local target = victimName or "um inimigo"
@@ -947,7 +984,11 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             else
                 msg = ("%s abateu o gnomo %s%s (+%d pt)"):format(me, target, lvlTag, pts)
             end
-            SafeChat(msg, "GUILD")
+            QueueAnnouncement(msg)
+            if #pendingAnnouncements == 1 then
+                -- Avisa só na primeira entrada da fila pra não floodar
+                Print("|cFF888888(" .. #pendingAnnouncements .. " anuncio pendente - sera postado na proxima acao da UI ou use /gnomo post)|r")
+            end
         end
     end
 
@@ -1061,15 +1102,13 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             table.insert(lines, ("%d. %s - %d pts (%d kills)"):format(i, e.name, e.count, e.kills))
         end
 
-        -- Despacha com delay crescente para preservar a ordem
-        if C_Timer and C_Timer.After then
-            for idx, line in ipairs(lines) do
-                C_Timer.After((idx - 1) * 0.35, function()
-                    SafeChat(line, "GUILD")
-                end)
-            end
-        else
-            for _, line in ipairs(lines) do SafeChat(line, "GUILD") end
+        -- WoW Forever bloqueia SendChatMessage chamado de dentro de callbacks
+        -- assíncronos (C_Timer.After, OnUpdate, event handlers) como proteção
+        -- anti-bot. Mandar via C_Timer resultava em todas as mensagens serem
+        -- silenciosamente descartadas. Enviamos tudo no MESMO frame da chamada
+        -- original (que é hardware event do slash command / clique do botão).
+        for _, line in ipairs(lines) do
+            SafeChat(line, "GUILD")
         end
         Print(("Ranking %s publicado no chat da guild (top %d)."):format(ViewLabel(view), n))
     end
@@ -1586,6 +1625,8 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     end
 
     local function ToggleGUI()
+        -- Hardware event (clique no minimap / slash): descarrega pendentes.
+        FlushPendingAnnouncements()
         if not rankFrame then BuildGUI() end
         if rankFrame:IsShown() then
             rankFrame:Hide()
@@ -2183,6 +2224,16 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
         local lower = string.lower(msg)
         local cmd, rest = string.match(lower, "^(%S+)%s*(.*)$")
 
+        -- Slash command é hardware event: aproveita pra descarregar os
+        -- anúncios de kill que ficaram na fila (ver QueueAnnouncement).
+        FlushPendingAnnouncements()
+
+        if cmd == "post" or cmd == "postar" or cmd == "flush" then
+            -- Nada mais a fazer — o flush já aconteceu acima. Avisa o estado.
+            Print(("Flush concluído. Anuncios restantes: %d"):format(#pendingAnnouncements))
+            return
+        end
+
         if lower == "" or cmd == "semana" or cmd == "semanal" or cmd == "week" then
             ShowRankingChat("week")
         elseif cmd == "geral" or cmd == "all" or cmd == "total" then
@@ -2479,6 +2530,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             Print("  /gnomo event cancel     - cancela evento ativo (oficial)")
             Print("  /gnomo event info       - mostra status do evento atual")
             Print("  /gnomo publish [N] [geral] - envia top N (padrão 10, semanal) no chat da guild")
+            Print("  /gnomo post             - descarrega anuncios de kill pendentes na guild")
             Print("  /gnomo resetme          - zera sua contagem")
             Print("  /gnomo resetall         - zera base local")
             Print("  /gnomo test             - simula kill no target (não conta ponto)")
