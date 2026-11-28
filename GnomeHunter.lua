@@ -1,4 +1,4 @@
--- GnomeHunter v2.8.1 - hotfix: ParseBRTDateTime aplicava offset de fuso duas vezes em SO BRT
+-- GnomeHunter v2.8.2 - hotfix: SafeChat envolto em pcall (não quebra mais em falha de SendChatMessage)
 -- Estratégia de kill baseada no Spy (WoW Forever / Interface 16001)
 
 local BOOT = CreateFrame("Frame")
@@ -11,7 +11,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- Constantes
     -- =================================================================
     local ADDON_PREFIX   = "GNMHUNT"
-    local VERSION        = "2.8.1"
+    local VERSION        = "2.8.2"
     local BOUNTY_BONUS   = 10    -- pontos extras pelo bounty de player
     local GUILD_BONUS    = 1     -- pontos extras por matar qualquer um da guild bounty
     local ALERT_COOLDOWN = 60    -- segundos entre alertas do mesmo nome
@@ -419,11 +419,26 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
         end
     end
 
-    -- Escapa | (caractere de escape de cores do WoW) para || - exigido por SendChatMessage
+    -- Escapa | (caractere de escape de cores do WoW) para || - exigido por SendChatMessage.
+    -- Agora com pcall: um SendChatMessage que falha (rate-limit, chat throttle, char
+    -- bloqueado, tainting em certos contextos) não quebra mais o RegisterKill /
+    -- PublishRankingToGuild / qualquer caminho que publica na guild. O erro real é
+    -- registrado no chat local, pra diagnóstico.
+    local lastSafeChatErrorPrintAt = 0
     local function SafeChat(msg, channel)
         if not msg then return end
         msg = tostring(msg):gsub("|", "||")
-        SendChatMessage(msg, channel)
+        local ok, err = pcall(SendChatMessage, msg, channel)
+        if not ok then
+            -- Throttle: imprime o erro no máximo 1x a cada 10s pra não floodar o chat local
+            local now = GetTime and GetTime() or 0
+            if now - lastSafeChatErrorPrintAt >= 10 then
+                lastSafeChatErrorPrintAt = now
+                Print(("|cFFFF4040SafeChat falhou:|r %s"):format(tostring(err)))
+                Print(("|cFF888888  msg: %s|r"):format(string.sub(msg, 1, 120)))
+                Print(("|cFF888888  canal: %s|r"):format(tostring(channel)))
+            end
+        end
     end
 
     -- Envia addon msg direto para um player (WHISPER) - usado para responder requests
