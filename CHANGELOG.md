@@ -7,6 +7,18 @@ The GitHub Actions release workflow reads the section matching the release tag
 (e.g. tag `v2.5.0` → section `## [2.5.0]`) and uploads it to CurseForge as the
 changelog for that file. Keep the header format exactly as `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [2.8.5] - 2026-11-28
+
+### Changed
+- **Kill announce voltou a ser direto no `PARTY_KILL`** (comportamento da v2.6.0 que Fluxomize confirmou funcionar no server Forever). A teoria da v2.8.4 de que callbacks de evento eram bloqueados estava errada — o que v2.6.0 fazia com `SendChatMessage` direto do handler **funciona**, já que PARTY_KILL é processado no mesmo tick de uma ação sincronamente derivada do ataque do jogador.
+- O **buffer `pendingAnnouncements`** e o `FlushPendingAnnouncements` da v2.8.4 foram removidos — causavam latência (precisava abrir a UI ou rodar outro slash pra postar) sem necessidade.
+
+### Added
+- **`GnomeHunterDB.lastKillAnnouncement`** guarda a última mensagem enviada. Caso o send direto caia silenciosamente por algum motivo, `/gnomo post` reenvia ela na hora (usando o slash como hardware event).
+
+### Kept from 2.8.4
+- `PublishRankingToGuild` continua enviando tudo síncrono (sem `C_Timer.After`), já que ali o teste com `/run C_Timer.After(0, ...)` confirmou o drop.
+
 ## [2.8.4] - 2026-11-28
 
 ### Fixed
