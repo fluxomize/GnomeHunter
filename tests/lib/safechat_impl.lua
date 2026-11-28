@@ -12,7 +12,9 @@ local M = {}
 -- No addon real, é a função Print local que escreve no DEFAULT_CHAT_FRAME.
 M.Print = function(msg) end
 
-local lastSafeChatErrorPrintAt = 0
+-- -math.huge garante que a primeira falha sempre imprime, mesmo logo após
+-- o login (quando GetTime() ainda é 0 ou perto disso).
+local lastSafeChatErrorPrintAt = -math.huge
 
 function M.SafeChat(msg, channel)
     if not msg then return end
@@ -31,7 +33,7 @@ end
 
 -- Teste pode resetar o throttle
 function M.resetThrottle()
-    lastSafeChatErrorPrintAt = 0
+    lastSafeChatErrorPrintAt = -math.huge
 end
 
 return M

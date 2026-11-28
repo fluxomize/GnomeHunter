@@ -7,6 +7,17 @@ The GitHub Actions release workflow reads the section matching the release tag
 (e.g. tag `v2.5.0` → section `## [2.5.0]`) and uploads it to CurseForge as the
 changelog for that file. Keep the header format exactly as `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [2.8.3] - 2026-11-28
+
+### Added
+- **Regression test suite** (`tests/`) running on Lua 5.1 standalone with full mocks of the WoW API. Covers the two recent production bugs so they can't come back silently:
+  - `tests/test_time.lua` — `ParseBRTDateTime` / `FormatBRT` / `FormatDuration` round-trip across 4 different OS timezones (BRT, UTC, Tokyo, Honolulu), plus explicit anti-regression for the v2.8.0 "+6h shift" bug
+  - `tests/test_safechat.lua` — `SafeChat` happy path, pipe escaping, graceful failure under `pcall`, local diagnostics, 10 s throttle, nil handling, long-message truncation
+- **CI workflow** (`.github/workflows/tests.yml`) installs Lua 5.1 and runs both suites on every push and PR to `main` / `development`.
+
+### Fixed
+- **`SafeChat` throttle silently swallowed the very first error print** when it happened right after login/`/reload`. The initial value of `lastSafeChatErrorPrintAt` was `0` and `GetTime()` returns seconds since login, so right after loading `now - 0 < 10` kept the diagnostic from ever appearing. Initializer is now `-math.huge`, so the first failure is always reported. Found by the new regression tests.
+
 ## [2.8.2] - 2026-11-28
 
 ### Fixed
