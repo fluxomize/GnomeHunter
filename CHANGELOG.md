@@ -7,6 +7,15 @@ The GitHub Actions release workflow reads the section matching the release tag
 (e.g. tag `v2.5.0` → section `## [2.5.0]`) and uploads it to CurseForge as the
 changelog for that file. Keep the header format exactly as `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [2.8.4] - 2026-11-28
+
+### Fixed
+- **Guild chat publishing now actually reaches `/g` on the WoW Forever server.** Investigation by Fluxomize revealed that Forever silently drops `SendChatMessage` calls made from asynchronous callbacks (`C_Timer.After`, event handlers like `PARTY_KILL`) as an anti-bot measure. Only chamadas em hardware events (digitação de slash, cliques de botão) são aceitas.
+  - `/gnomo publish [N]` agora envia todas as linhas no **mesmo frame** do slash command (sem `C_Timer.After`). Como o próprio slash é hardware event, todas chegam no `/g`.
+  - **Kill announcer**: `PARTY_KILL` não é hardware event, então mandar direto dali continuaria sendo descartado pelo server. A mensagem é agora enfileirada em um buffer (`pendingAnnouncements`, capacidade 50) e descarregada automaticamente na próxima ação do usuário — qualquer `/gnomo <algo>`, clique no minimap ou abrir a UI dispara o flush.
+  - Novo comando: **`/gnomo post`** força o flush da fila imediatamente (útil se o usuário quer publicar agora sem fazer outra ação).
+  - Print local avisa quando o primeiro anúncio entra na fila, pra deixar explícito que há algo a postar.
+
 ## [2.8.3] - 2026-11-28
 
 ### Added
