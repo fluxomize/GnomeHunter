@@ -288,6 +288,10 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- time(table) do Lua interpreta a tabela como LOCAL (do SO) e devolve epoch UTC.
     -- Essa helper interpreta a tabela como UTC devolvendo epoch UTC, independente do SO.
     --
+    -- SE MUDAR ESSA FUNÇÃO (ou ParseBRTDateTime / FormatBRT / FormatDuration),
+    -- ATUALIZE TAMBÉM tests/lib/time_impl.lua. O CI em
+    -- .github/workflows/tests.yml roda os testes de regressão em cada push/PR.
+    --
     -- Dedução:
     --   time()                     = epoch UTC atual
     --   time(date("!*t"))          = tabela UTC atual, interpretada como LOCAL
@@ -424,6 +428,9 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- bloqueado, tainting em certos contextos) não quebra mais o RegisterKill /
     -- PublishRankingToGuild / qualquer caminho que publica na guild. O erro real é
     -- registrado no chat local, pra diagnóstico.
+    --
+    -- SE MUDAR ESSA FUNÇÃO, ATUALIZE TAMBÉM tests/lib/safechat_impl.lua.
+    -- O CI em .github/workflows/tests.yml roda os testes de regressão em cada push/PR.
     local lastSafeChatErrorPrintAt = 0
     local function SafeChat(msg, channel)
         if not msg then return end

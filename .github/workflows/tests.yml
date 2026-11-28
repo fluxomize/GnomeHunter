@@ -1,0 +1,34 @@
+name: Regression tests
+
+on:
+  push:
+    branches:
+      - main
+      - development
+  pull_request:
+    branches:
+      - main
+      - development
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lua 5.1
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y lua5.1
+          lua5.1 -v
+
+      - name: Run tests
+        run: |
+          set -e
+          lua5.1 tests/test_time.lua
+          lua5.1 tests/test_safechat.lua
+          echo
+          echo "All regression tests passed."
