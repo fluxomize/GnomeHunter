@@ -7,6 +7,15 @@ The GitHub Actions release workflow reads the section matching the release tag
 (e.g. tag `v2.5.0` → section `## [2.5.0]`) and uploads it to CurseForge as the
 changelog for that file. Keep the header format exactly as `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [2.8.2] - 2026-11-28
+
+### Fixed
+- **A failing `SendChatMessage` no longer breaks the addon.** The `SafeChat` helper, used by the kill announcer, the death announcer and the ranking publisher, now calls `SendChatMessage` under `pcall`. When the call fails (rate-limit, chat throttle, blocked character, taint in certain contexts), the addon:
+  - prints the actual Lua error to the local chat (throttled to once every 10s to avoid flooding)
+  - continues normally instead of surfacing the generic WoW "Interface action failed because of an AddOn" dialog
+  - also prevents downstream features from being skipped (previously, a failure at `SafeChat` inside `RegisterKill` would silently cut the rest of the flow for that kill)
+- Any user hitting the issue now sees the real underlying error in their chat and can report it directly, instead of having to guess.
+
 ## [2.8.1] - 2026-11-28
 
 ### Fixed
