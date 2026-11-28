@@ -7,6 +7,11 @@ The GitHub Actions release workflow reads the section matching the release tag
 (e.g. tag `v2.5.0` → section `## [2.5.0]`) and uploads it to CurseForge as the
 changelog for that file. Keep the header format exactly as `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [2.8.1] - 2026-11-28
+
+### Fixed
+- **Event time entered in the UI was shifted by +6 hours on clients whose OS timezone is Brasília (UTC-3).** The helper `UtcTableToEpoch` subtracted the OS offset instead of adding it, so the BRT offset was applied twice (3h from the OS + 3h from the BRT conversion). Typing `17:00` created the event at `23:00 BRT`. Clients on a UTC OS were not affected, which is why the bug slipped through testing. The sign is now correct and the start/end time in the create-event modal matches what the user typed.
+
 ## [2.8.0] - 2026-11-28
 
 ### Added
