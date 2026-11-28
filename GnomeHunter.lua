@@ -1,4 +1,4 @@
--- GnomeHunter v2.8.0 - UI completa de eventos (tab Evento + badge + popup de criação)
+-- GnomeHunter v2.8.1 - hotfix: ParseBRTDateTime aplicava offset de fuso duas vezes em SO BRT
 -- Estratégia de kill baseada no Spy (WoW Forever / Interface 16001)
 
 local BOOT = CreateFrame("Frame")
@@ -11,7 +11,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- Constantes
     -- =================================================================
     local ADDON_PREFIX   = "GNMHUNT"
-    local VERSION        = "2.8.0"
+    local VERSION        = "2.8.1"
     local BOUNTY_BONUS   = 10    -- pontos extras pelo bounty de player
     local GUILD_BONUS    = 1     -- pontos extras por matar qualquer um da guild bounty
     local ALERT_COOLDOWN = 60    -- segundos entre alertas do mesmo nome
@@ -287,12 +287,22 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
 
     -- time(table) do Lua interpreta a tabela como LOCAL (do SO) e devolve epoch UTC.
     -- Essa helper interpreta a tabela como UTC devolvendo epoch UTC, independente do SO.
+    --
+    -- Dedução:
+    --   time()                     = epoch UTC atual
+    --   time(date("!*t"))          = tabela UTC atual, interpretada como LOCAL
+    --                                → retorna epoch UTC "deslocado" pelo offset do SO
+    --   offsetSO = time() - time(date("!*t")) = quantos segundos a LOCAL está DEPOIS da UTC.
+    --     - SO em UTC  → offsetSO =  0
+    --     - SO em BRT  → offsetSO = -10800 (BRT está 3h atrás de UTC)
+    --   time(t) com t = {hour=17}:
+    --     - SO em UTC: devolve o epoch de 17:00 UTC (já é o que queremos)
+    --     - SO em BRT: devolve o epoch de 17:00 BRT = 20:00 UTC (3h a mais que o desejado)
+    --   A correção pra obter "a tabela t interpretada como UTC" é SOMAR offsetSO
+    --   (que é negativo em BRT, portanto subtrai as 3h extras).
     local function UtcTableToEpoch(t)
-        -- offsetSO = quanto a LOCAL está à frente da UTC
-        -- time(date("!*t")) pega a tabela UTC "agora" e interpreta como LOCAL,
-        -- então retorna um epoch deslocado pelo offsetSO.
         local offsetSO = time() - time(date("!*t"))
-        return time(t) - offsetSO
+        return time(t) + offsetSO
     end
 
     -- Converte "YYYY-MM-DD HH:MM" (BRT) para unix epoch UTC. nil se inválido.
