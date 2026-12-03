@@ -7,6 +7,28 @@ The GitHub Actions release workflow reads the section matching the release tag
 (e.g. tag `v2.5.0` → section `## [2.5.0]`) and uploads it to CurseForge as the
 changelog for that file. Keep the header format exactly as `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [2.9.0] - 2026-12-03
+
+Code quality pass — varredura do addon procurando problemas latentes e
+oportunidades de robustez. Nenhuma mudança de comportamento visível
+para o usuário além dos itens adicionados na seção Added.
+
+### Added
+- **`/gnomo post edit`**: abre a caixa de chat com a última mensagem de anúncio pré-preenchida (`/g <mensagem>`), e o usuário aperta Enter pra enviar. Alternativa garantida quando o `SendChatMessage` automático é dropado silenciosamente pelo server.
+- **`/gnomo status` com mais diagnóstico**: além do que já mostrava, agora inclui contagem de players no DB, eventos armazenados, tamanho do killLog, entradas no cache de sync (`lastDumpTo`), estado dos toggles (`announce`, `guildOnly`, `bountyAlerts`), contador de entradas puladas por chars inválidos no sync e os primeiros 80 caracteres do último anúncio.
+
+### Fixed/hardened
+- **Memory leak lento em `lastDumpTo`**: cache de `SendFullRanking` por peer agora é purgado a cada 10 min, removendo entradas mais antigas que `10 × SYNC_COOLDOWN`.
+- **`SafeChat` trunca mensagens >240 bytes** com sufixo `...`. O limite do WoW é 255, mas nomes com acento em UTF-8 ocupam mais de 1 byte, então mantemos margem.
+- **Guards defensivos em `Broadcast`, `Whisper`, `SafeChat`**: rejeitam payload/target vazios ou de tipo inválido antes de chamar a API.
+- **Guard de `playerName` nulo em `RegisterKill`**: se o `PARTY_KILL` disparar antes do `PLAYER_LOGIN` resolver o nome, retorna silenciosamente em vez de crashar com `GnomeHunterDB.kills[nil] = ...`.
+- **`EnsureEntry` trata nomes vazios** além de nil.
+- **`BuildSyncMessages` conta e expõe entradas puladas**: nomes com `,`, `;` ou `:` quebram o protocolo e eram silenciosamente ignorados. Agora o contador `skippedSyncEntries` aparece em `/gnomo status` pra auditoria.
+- **GC de eventos órfãos no login** (`GCOrphanEvents`): remove entries em `GnomeHunterDB.events` que não estão em `eventHistoryIds` nem referenciados como ativo/último. Herança de versões antigas ou de merges incompletos.
+
+### Internal
+- Nomes de constantes e organização mantidos. Nada mudou no protocolo de rede (`SCORE`, `SYNC`, `EVENT`, etc.), então clientes v2.8.x continuam interoperando.
+
 ## [2.8.5] - 2026-11-28
 
 ### Changed
