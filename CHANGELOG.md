@@ -7,6 +7,19 @@ The GitHub Actions release workflow reads the section matching the release tag
 (e.g. tag `v2.5.0` → section `## [2.5.0]`) and uploads it to CurseForge as the
 changelog for that file. Keep the header format exactly as `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [2.9.1] - 2026-12-03
+
+### Fixed
+- **Kill announce no `/g` agora tem detecção automática de falha + fallback para hardware event.** Investigation com o Fluxomize mostrou que o `SendChatMessage` chega na guild pra alguns players e não para outros, sem padrão visível — sugerindo rate-limit do cliente ou competição com addon messages no mesmo frame. Mudanças:
+  - **SafeChat é chamado ANTES dos broadcasts addon-channel** (`BroadcastMyScore`, `BroadcastMyEventScore`) em `RegisterKill`, maximizando a chance do chat passar antes de qualquer competição por rate-limit.
+  - **Detector de echo via `CHAT_MSG_GUILD`**: depois do envio, o addon registra "estou esperando o echo desta mensagem". Se chegar em 3s, sucesso silencioso. Se não chegar, dispara fallback.
+  - **Auto-fallback via `ChatFrame_OpenChat`**: quando o echo não vem, o chat editbox é aberto automaticamente pré-preenchido com `/g <mensagem>`. O usuário só aperta Enter — isso é 100% hardware event, funciona mesmo quando o send automático é dropado.
+- **Novo toggle `/gnomo autoedit`** (default ON): desliga o auto-open do chat se preferir só o aviso no chat local pedindo pra rodar `/gnomo post edit` manualmente.
+
+### Technical
+- Novo `CHAT_MSG_GUILD` handler no `MainHandler` com `NoteGuildChatEcho` — só confirma echo quando `author == playerName`.
+- `WaitForAnnounceEcho` dispara `C_Timer.After(3, ...)` cuja closure respeita o estado atômico `pendingEcho.fired`. Se outra mensagem for enviada antes do timer disparar, a antiga é abandonada silenciosamente.
+
 ## [2.9.0] - 2026-12-03
 
 Code quality pass — varredura do addon procurando problemas latentes e

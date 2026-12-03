@@ -1,6 +1,6 @@
--- GnomeHunter v2.9.0 - varredura de melhorias: guards de nil/empty, trunc de
---                      mensagens, GC de eventos órfãos, /gnomo post edit,
---                      cleanup de lastDumpTo, status com mais diagnóstico.
+-- GnomeHunter v2.9.1 - kill announce: SafeChat primeiro + detector de echo via
+--                      CHAT_MSG_GUILD. Se não voltar em 3s, auto-abre chat
+--                      editbox pré-preenchido pro usuário só apertar Enter.
 -- Estratégia de kill baseada no Spy (WoW Forever / Interface 16001)
 
 local BOOT = CreateFrame("Frame")
@@ -13,7 +13,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- Constantes
     -- =================================================================
     local ADDON_PREFIX   = "GNMHUNT"
-    local VERSION        = "2.9.0"
+    local VERSION        = "2.9.1"
     local BOUNTY_BONUS   = 10    -- pontos extras pelo bounty de player
     local GUILD_BONUS    = 1     -- pontos extras por matar qualquer um da guild bounty
     local ALERT_COOLDOWN = 60    -- segundos entre alertas do mesmo nome
@@ -59,6 +59,10 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     if GnomeHunterDB.opts.bountyAlerts  == nil then GnomeHunterDB.opts.bountyAlerts  = true  end
     if GnomeHunterDB.opts.announce      == nil then GnomeHunterDB.opts.announce      = true  end
     if GnomeHunterDB.opts.announceDeath == nil then GnomeHunterDB.opts.announceDeath = false end
+    -- Se true, quando o kill announce não aparecer de volta em 3s (detectado via
+    -- CHAT_MSG_GUILD echo), auto-abre o chat editbox pré-preenchido pra você só
+    -- apertar Enter. Resolve o caso "funciona pra alguns, não pra outros".
+    if GnomeHunterDB.opts.announceAutoEdit == nil then GnomeHunterDB.opts.announceAutoEdit = true end
     if GnomeHunterDB.opts.rankView ~= "all" then GnomeHunterDB.opts.rankView = "week" end
 
     -- Ranking semanal: mesma estrutura do geral (kills = pts, kcount = kills brutos),
@@ -916,6 +920,62 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- =================================================================
     -- Registro de kill
     -- =================================================================
+    -- =================================================================
+    -- Detector de echo do anúncio
+    --
+    -- Depois de SafeChat(msg, "GUILD"), armamos uma espera pelo echo da
+    -- própria mensagem via CHAT_MSG_GUILD. Se chegar em 3s, sucesso. Se não,
+    -- auto-fallback pro editbox (opts.announceAutoEdit = true) ou só printa
+    -- aviso pro usuário rodar `/gnomo post edit` manual.
+    -- =================================================================
+    local pendingEcho = nil  -- { msg, sentAt, timer }
+    local ECHO_TIMEOUT = 3.0
+
+    local function OfferEditBoxFallback(msg)
+        if ChatFrame_OpenChat then
+            ChatFrame_OpenChat("/g " .. msg)
+            Print("|cFFFFAA40Kill announce nao chegou em "..ECHO_TIMEOUT.."s - abri o chat pra voce apertar Enter.|r")
+        else
+            Print("|cFFFFAA40Kill announce nao chegou em "..ECHO_TIMEOUT.."s - use '/gnomo post edit' para abrir manualmente.|r")
+        end
+    end
+
+    local function WaitForAnnounceEcho(msg)
+        -- Apenas uma espera ativa por vez. Nova chamada sobrescreve.
+        pendingEcho = {
+            msg = msg,
+            sentAt = (GetTime and GetTime()) or 0,
+            fired = false,
+        }
+        if not (C_Timer and C_Timer.After) then return end
+        local myEcho = pendingEcho
+        C_Timer.After(ECHO_TIMEOUT, function()
+            if myEcho.fired then return end  -- echo chegou, nada a fazer
+            if pendingEcho ~= myEcho then return end  -- substituído por outra msg
+            myEcho.fired = true
+            pendingEcho = nil
+            if GnomeHunterDB.opts.announceAutoEdit then
+                OfferEditBoxFallback(myEcho.msg)
+            else
+                Print("|cFFFFAA40Kill announce nao chegou em "..ECHO_TIMEOUT.."s - '/gnomo post edit' pra reenviar manual.|r")
+            end
+        end)
+    end
+
+    -- Chamado pelo handler CHAT_MSG_GUILD quando chega msg na guild.
+    -- Se for a msg que estamos esperando (match exato OU prefixo), marca sucesso.
+    local function NoteGuildChatEcho(msg, author)
+        if not pendingEcho or pendingEcho.fired then return end
+        if author ~= playerName then return end  -- só o meu próprio echo conta
+        -- SafeChat escapa | por ||. O echo volta já desescapado, então
+        -- compara direto com o msg original guardado em pendingEcho.msg
+        -- que ainda não foi escapado.
+        if msg == pendingEcho.msg then
+            pendingEcho.fired = true
+            pendingEcho = nil
+        end
+    end
+
     local function RegisterKill(victimName, victimRace, victimGuild, victimLevel)
         if type(playerName) ~= "string" or playerName == "" then
             -- Guard: se playerName ainda não foi resolvido, não dá pra atribuir
@@ -984,15 +1044,12 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
               .. (" - semana: %d kills / %d pts | geral: %d kills / %d pts"):format(
                   w.kcount[playerName], w.kills[playerName],
                   GnomeHunterDB.kcount[playerName], GnomeHunterDB.kills[playerName]))
-        BroadcastMyScore()
-        if activeId then
-            BroadcastMyEventScore(activeId)
-        end
 
-        -- Anuncia o kill direto no /g — mesmo padrão da v2.6.0 que
-        -- Fluxomize confirmou funcionar. Se por algum motivo o send
-        -- falhar silenciosamente, use `/gnomo post` depois: ele repete
-        -- a última mensagem via lastKillAnnouncement.
+        -- IMPORTANTE: SafeChat PRIMEIRO, antes dos broadcasts addon-channel.
+        -- Em alguns clientes, chamar vários SendAddonMessage no mesmo frame
+        -- parece competir com SendChatMessage por rate-limit do cliente, o que
+        -- explica "funciona pra alguns, não pra outros". Enviar o chat antes
+        -- maximiza a chance de ele passar.
         if GnomeHunterDB.opts.announce and IsInGuild() then
             local me = playerName or "Alguém"
             local target = victimName or "um inimigo"
@@ -1008,9 +1065,16 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             else
                 msg = ("%s abateu o gnomo %s%s (+%d pt)"):format(me, target, lvlTag, pts)
             end
-            SafeChat(msg, "GUILD")
-            -- Guarda o último anúncio como recall opcional (/gnomo post reenvia)
             GnomeHunterDB.lastKillAnnouncement = msg
+            SafeChat(msg, "GUILD")
+            -- Arma o detector de echo (ver CHAT_MSG_GUILD no MainHandler).
+            -- Se a msg não voltar em ~3s, auto-fallback pro editbox.
+            WaitForAnnounceEcho(msg)
+        end
+
+        BroadcastMyScore()
+        if activeId then
+            BroadcastMyEventScore(activeId)
         end
     end
 
@@ -2305,6 +2369,10 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
         elseif cmd == "deathannounce" or cmd == "anunciarmorte" then
             GnomeHunterDB.opts.announceDeath = not GnomeHunterDB.opts.announceDeath
             Print("Anunciar morte em open-world PvP: " .. (GnomeHunterDB.opts.announceDeath and "ON" or "OFF"))
+        elseif cmd == "autoedit" then
+            GnomeHunterDB.opts.announceAutoEdit = not GnomeHunterDB.opts.announceAutoEdit
+            Print("Auto-abrir chat quando announce nao chegar: " ..
+                (GnomeHunterDB.opts.announceAutoEdit and "ON" or "OFF"))
         elseif cmd == "testalert" then
             wipe(lastAlertAt)
             AlertBountyNearby(GnomeHunterDB.bounty and GnomeHunterDB.bounty.name or "TESTE", "test")
@@ -2574,6 +2642,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             Print("  /gnomo alerts           - liga/desliga alerta de bounty próximo")
             Print("  /gnomo announce         - liga/desliga anúncio automático de kills na guild")
             Print("  /gnomo deathannounce    - liga/desliga anúncio de MORTE em open-world PvP (default OFF)")
+            Print("  /gnomo autoedit         - se o announce nao chegar em 3s, auto-abre o chat (default ON)")
             Print("  /gnomo minimap          - mostra/oculta botão no minimap")
             Print("  /gnomo testalert        - dispara um alerta de teste")
             Print("  /gnomo bounty <nome completo> [raça entre colchetes]  - define player bounty (oficial)")
@@ -2772,6 +2841,16 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
                 guidName[targetGUID]  = nil
                 guidGuild[targetGUID] = nil
                 guidLevel[targetGUID] = nil
+            end
+
+        elseif event == "CHAT_MSG_GUILD" then
+            -- Detector de echo do próprio anúncio. arg1 = texto da msg, arg2 = autor
+            -- com realm ("Nome-Realm" ou só "Nome"). Extraímos só o nome.
+            local msgText = arg1
+            local authorFull = arg2 or ""
+            local authorName = string.match(authorFull, "^([^-]+)") or authorFull
+            if type(msgText) == "string" and authorName ~= "" then
+                NoteGuildChatEcho(msgText, authorName)
             end
 
         elseif event == "CHAT_MSG_ADDON" then
@@ -3083,6 +3162,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     SafeReg("PLAYER_DEAD")
     SafeReg("GUILD_ROSTER_UPDATE")
     SafeReg("CHAT_MSG_ADDON")
+    SafeReg("CHAT_MSG_GUILD")
 
     BuildMinimapButton()
 
