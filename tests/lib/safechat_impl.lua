@@ -14,11 +14,16 @@ M.Print = function(msg) end
 
 -- -math.huge garante que a primeira falha sempre imprime, mesmo logo após
 -- o login (quando GetTime() ainda é 0 ou perto disso).
+local CHAT_MSG_MAX = 240
 local lastSafeChatErrorPrintAt = -math.huge
 
 function M.SafeChat(msg, channel)
-    if not msg then return end
-    msg = tostring(msg):gsub("|", "||")
+    if type(msg) ~= "string" or msg == "" then return end
+    if type(channel) ~= "string" or channel == "" then return end
+    msg = msg:gsub("|", "||")
+    if #msg > CHAT_MSG_MAX then
+        msg = msg:sub(1, CHAT_MSG_MAX - 3) .. "..."
+    end
     local ok, err = pcall(SendChatMessage, msg, channel)
     if not ok then
         local now = GetTime and GetTime() or 0

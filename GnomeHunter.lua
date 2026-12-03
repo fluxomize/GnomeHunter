@@ -1,6 +1,6 @@
--- GnomeHunter v2.8.5 - revert do buffer: kill announce volta a ser direto no
---                     PARTY_KILL (confirmado funcionar pela v2.6.0). /gnomo post
---                     reenvia o último anúncio como fallback manual.
+-- GnomeHunter v2.9.0 - varredura de melhorias: guards de nil/empty, trunc de
+--                      mensagens, GC de eventos órfãos, /gnomo post edit,
+--                      cleanup de lastDumpTo, status com mais diagnóstico.
 -- Estratégia de kill baseada no Spy (WoW Forever / Interface 16001)
 
 local BOOT = CreateFrame("Frame")
@@ -13,7 +13,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- Constantes
     -- =================================================================
     local ADDON_PREFIX   = "GNMHUNT"
-    local VERSION        = "2.8.5"
+    local VERSION        = "2.9.0"
     local BOUNTY_BONUS   = 10    -- pontos extras pelo bounty de player
     local GUILD_BONUS    = 1     -- pontos extras por matar qualquer um da guild bounty
     local ALERT_COOLDOWN = 60    -- segundos entre alertas do mesmo nome
@@ -396,6 +396,24 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
         end
     end
 
+    -- Limpa eventos órfãos (no DB mas sem referência no histórico nem como
+    -- ativo/último). Roda uma vez no login pra limpar lixo de versões antigas.
+    local function GCOrphanEvents()
+        local ids = GnomeHunterDB.eventHistoryIds or {}
+        local known = {}
+        for _, id in ipairs(ids) do known[id] = true end
+        if GnomeHunterDB.activeEventId then known[GnomeHunterDB.activeEventId] = true end
+        if GnomeHunterDB.lastEventId   then known[GnomeHunterDB.lastEventId]   = true end
+        local removed = 0
+        for id in pairs(GnomeHunterDB.events) do
+            if not known[id] then
+                GnomeHunterDB.events[id] = nil
+                removed = removed + 1
+            end
+        end
+        return removed
+    end
+
     -- Append-only ao kill log local, com prune do tamanho
     local function AppendKillLog(entry)
         local log = GnomeHunterDB.killLog
@@ -407,7 +425,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     end
 
     local function EnsureEntry(name)
-        if not name then return end
+        if type(name) ~= "string" or name == "" then return end
         for _, view in ipairs(SCORE_STORES) do
             local s = ScoreStore(view)
             if not s.kills[name]  then s.kills[name]  = 0 end
@@ -417,6 +435,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
 
     -- Broadcast para a guild inteira
     local function Broadcast(payload)
+        if type(payload) ~= "string" or payload == "" then return end
         if not IsInGuild() then return end
         if C_ChatInfo and C_ChatInfo.SendAddonMessage then
             pcall(C_ChatInfo.SendAddonMessage, ADDON_PREFIX, payload, "GUILD")
@@ -426,7 +445,8 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     end
 
     -- Escapa | (caractere de escape de cores do WoW) para || - exigido por SendChatMessage.
-    -- Agora com pcall: um SendChatMessage que falha (rate-limit, chat throttle, char
+    -- Trunca pra ficar sob 240 bytes (limite do WoW é 255; margem defensiva).
+    -- Com pcall: um SendChatMessage que falha (rate-limit, chat throttle, char
     -- bloqueado, tainting em certos contextos) não quebra mais o RegisterKill /
     -- PublishRankingToGuild / qualquer caminho que publica na guild. O erro real é
     -- registrado no chat local, pra diagnóstico.
@@ -434,12 +454,19 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- SE MUDAR ESSA FUNÇÃO, ATUALIZE TAMBÉM tests/lib/safechat_impl.lua.
     -- O CI em .github/workflows/tests.yml roda os testes de regressão em cada push/PR.
     -- -math.huge garante que a primeira falha sempre imprime, mesmo logo após
-    -- o login (quando GetTime() ainda é 0 ou perto disso). Antes era 0, o que
-    -- fazia a primeira falha ser throttled se GetTime() < 10.
+    -- o login (quando GetTime() ainda é 0 ou perto disso).
+    local CHAT_MSG_MAX = 240  -- margem segura abaixo do limite de 255 do WoW
     local lastSafeChatErrorPrintAt = -math.huge
     local function SafeChat(msg, channel)
-        if not msg then return end
-        msg = tostring(msg):gsub("|", "||")
+        if type(msg) ~= "string" or msg == "" then return end
+        if type(channel) ~= "string" or channel == "" then return end
+        msg = msg:gsub("|", "||")
+        -- Trunca mensagens que ficariam acima do limite do WoW. Prefixo "..." avisa
+        -- o leitor que a mensagem foi cortada. #msg é byte-count (nomes com acento
+        -- ocupam mais de 1 byte em UTF-8).
+        if #msg > CHAT_MSG_MAX then
+            msg = msg:sub(1, CHAT_MSG_MAX - 3) .. "..."
+        end
         local ok, err = pcall(SendChatMessage, msg, channel)
         if not ok then
             -- Throttle: imprime o erro no máximo 1x a cada 10s pra não floodar o chat local
@@ -455,7 +482,8 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
 
     -- Envia addon msg direto para um player (WHISPER) - usado para responder requests
     local function Whisper(payload, target)
-        if not target or target == "" then return end
+        if type(payload) ~= "string" or payload == "" then return end
+        if type(target) ~= "string" or target == "" then return end
         if C_ChatInfo and C_ChatInfo.SendAddonMessage then
             pcall(C_ChatInfo.SendAddonMessage, ADDON_PREFIX, payload, "WHISPER", target)
         elseif SendAddonMessage then
@@ -700,6 +728,10 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     end
 
     -- Dump do ranking: SYNC:view:weekId:resetAt:nome,pts,kc,ep;nome,pts,kc,ep;...
+    -- Nomes com `,` `;` ou `:` quebram o protocolo (são separadores).
+    -- Nomes de WoW não deveriam ter esses chars, mas DB pode ter residuo de versões
+    -- antigas ou corrupção. Rejeita aqui e loga pra saber se está acontecendo.
+    local skippedSyncEntries = 0
     local function BuildSyncMessages()
         EnsureWeek()
         local msgs = {}
@@ -711,14 +743,19 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             for name, pts in pairs(s.kills) do
                 local kc = s.kcount[name] or 0
                 local ep = GnomeHunterDB.epoch[name] or 0
-                if (pts > 0 or kc > 0 or ep > 0) and not string.find(name, "[,;:]") then
-                    local entry = ("%s,%d,%d,%d"):format(name, pts, kc, ep)
-                    if len + #entry + 1 > SYNC_MSG_MAX and #buf > 0 then
-                        msgs[#msgs + 1] = header .. table.concat(buf, ";")
-                        buf, len = {}, #header
+                local hasAny = pts > 0 or kc > 0 or ep > 0
+                if hasAny then
+                    if string.find(name, "[,;:]") then
+                        skippedSyncEntries = skippedSyncEntries + 1
+                    else
+                        local entry = ("%s,%d,%d,%d"):format(name, pts, kc, ep)
+                        if len + #entry + 1 > SYNC_MSG_MAX and #buf > 0 then
+                            msgs[#msgs + 1] = header .. table.concat(buf, ";")
+                            buf, len = {}, #header
+                        end
+                        buf[#buf + 1] = entry
+                        len = len + #entry + 1
                     end
-                    buf[#buf + 1] = entry
-                    len = len + #entry + 1
                 end
             end
             if #buf > 0 then msgs[#msgs + 1] = header .. table.concat(buf, ";") end
@@ -726,11 +763,25 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
         return msgs
     end
 
-    local lastDumpTo = {}  -- [sender] = GetTime() do último dump enviado
+    -- [sender] = GetTime() do último dump enviado. Mapa cresce por target único,
+    -- então periodicamente removemos entradas mais velhas que 10 * SYNC_COOLDOWN.
+    local lastDumpTo = {}
+    local lastDumpToCleanupAt = 0
+    local function CleanupDumpTo()
+        local now = GetTime() or 0
+        if now - lastDumpToCleanupAt < 600 then return end  -- cleanup a cada 10min
+        lastDumpToCleanupAt = now
+        local staleBefore = now - (SYNC_COOLDOWN * 10)
+        for k, t in pairs(lastDumpTo) do
+            if t < staleBefore then lastDumpTo[k] = nil end
+        end
+    end
     local function SendFullRanking(target)
+        if type(target) ~= "string" or target == "" then return end
         local now = GetTime()
         if lastDumpTo[target] and now - lastDumpTo[target] < SYNC_COOLDOWN then return end
         lastDumpTo[target] = now
+        CleanupDumpTo()
         for i, msg in ipairs(BuildSyncMessages()) do
             if C_Timer and C_Timer.After then
                 C_Timer.After((i - 1) * SYNC_SEND_GAP, function() Whisper(msg, target) end)
@@ -866,6 +917,12 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- Registro de kill
     -- =================================================================
     local function RegisterKill(victimName, victimRace, victimGuild, victimLevel)
+        if type(playerName) ~= "string" or playerName == "" then
+            -- Guard: se playerName ainda não foi resolvido, não dá pra atribuir
+            -- GnomeHunterDB.kills[nil/""] sem lançar erro Lua. Pode acontecer
+            -- em PARTY_KILL disparado logo após PLAYER_LOGIN.
+            return
+        end
         EnsureEntry(playerName)
 
         local pb = GnomeHunterDB.bounty
@@ -2195,9 +2252,21 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
                 Print("Nenhum anuncio recente pra reenviar.")
             elseif not IsInGuild() then
                 Print("Voce nao esta em uma guild.")
+            elseif rest == "edit" or rest == "manual" then
+                -- Abre o chat editbox com a mensagem pré-preenchida; usuário
+                -- aperta Enter pra enviar. 100% hardware event, funciona mesmo
+                -- se o server estiver dropando SendChatMessage de callbacks.
+                if ChatFrame_OpenChat then
+                    ChatFrame_OpenChat("/g " .. last)
+                    Print("Mensagem carregada no chat - aperte Enter pra enviar.")
+                else
+                    Print("ChatFrame_OpenChat indisponível. Reenviando direto...")
+                    SafeChat(last, "GUILD")
+                end
             else
                 SafeChat(last, "GUILD")
                 Print("Reenviado: " .. last)
+                Print("|cFF888888Dica: se nao aparecer no /g, use '/gnomo post edit' para abrir o chat com a mensagem pre-preenchida.|r")
             end
             return
         end
@@ -2439,6 +2508,24 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             EnsureWeek()
             Print(("Semana: id=%d | zera em %s | hora do servidor=%d"):format(
                 GnomeHunterDB.weekly.weekId, FormatDuration(SecondsToWeeklyReset()), ServerNow()))
+            -- Diagnóstico extra (v2.9.0+)
+            local eventsCount = 0
+            for _ in pairs(GnomeHunterDB.events or {}) do eventsCount = eventsCount + 1 end
+            local playersCount = 0
+            for _ in pairs(GnomeHunterDB.kills or {}) do playersCount = playersCount + 1 end
+            Print(("DB: %d players | %d eventos | killLog: %d entradas | lastDumpTo: %d"):format(
+                playersCount, eventsCount, #(GnomeHunterDB.killLog or {}),
+                (function() local n=0; for _ in pairs(lastDumpTo) do n=n+1 end; return n end)()))
+            Print(("Opts: announce=%s guildOnly=%s alerts=%s"):format(
+                tostring(GnomeHunterDB.opts.announce),
+                tostring(GnomeHunterDB.opts.guildOnly),
+                tostring(GnomeHunterDB.opts.bountyAlerts)))
+            Print(("Sync: skippedEntries=%d | peer cooldowns=%d"):format(
+                skippedSyncEntries,
+                (function() local n=0; for _ in pairs(lastDumpTo) do n=n+1 end; return n end)()))
+            if GnomeHunterDB.lastKillAnnouncement then
+                Print("Último anúncio: " .. GnomeHunterDB.lastKillAnnouncement:sub(1, 80))
+            end
         elseif cmd == "migrate" then
             ScheduleRosterRefresh()
             local before = 0
@@ -2554,6 +2641,12 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             playerName = GetFullName("player")   -- nome completo incluindo sobrenome
             playerGUID = UnitGUID("player")
             playerKey  = NormKey(playerName)
+
+            -- GC: remove eventos órfãos (sem referência) do DB. Rodada única no login.
+            local gcRemoved = GCOrphanEvents()
+            if gcRemoved > 0 then
+                Print(("|cFF888888GC: %d evento(s) orfao(s) removido(s) do DB.|r"):format(gcRemoved))
+            end
 
             -- Migração: se o DB tem a versão truncada (só primeiro nome) do mesmo player,
             -- move os scores para o nome completo e remove a entry antiga.

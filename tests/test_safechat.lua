@@ -119,6 +119,57 @@ local truncated = string.match(msgLine, "msg:%s(.-)|r") or ""
 assertTrue(#truncated <= 120, string.format("truncado (%d chars <= 120)", #truncated))
 
 -- =========================================================================
+-- v2.9.0: truncation de mensagem acima de 240 bytes ANTES do send
+-- (margem defensiva pro limite de 255 do WoW)
+-- =========================================================================
+section("v2.9.0 - truncation em mensagens >240 bytes")
+mocks.reset()
+SC.resetThrottle()
+local longStr = string.rep("A", 300)
+SC.SafeChat(longStr, "GUILD")
+assertEq(#mocks.sentChatMessages, 1, "uma mensagem enviada")
+local sent = mocks.sentChatMessages[1].msg
+assertTrue(#sent <= 240, string.format("msg truncada para <= 240 (ficou %d)", #sent))
+assertTrue(sent:sub(-3) == "...", "mensagem truncada termina com '...'")
+
+-- Mensagem no limite exato (240 chars) não deve ser truncada
+mocks.reset()
+SC.resetThrottle()
+SC.SafeChat(string.rep("B", 240), "GUILD")
+assertEq(#mocks.sentChatMessages[1].msg, 240, "mensagem de 240 bytes passa inteira")
+
+-- Mensagem com 241 chars DEVE ser truncada
+mocks.reset()
+SC.resetThrottle()
+SC.SafeChat(string.rep("C", 241), "GUILD")
+assertTrue(#mocks.sentChatMessages[1].msg <= 240, "mensagem de 241 bytes é truncada")
+
+-- =========================================================================
+-- v2.9.0: guards de tipo inválido
+-- =========================================================================
+section("v2.9.0 - guards de tipo inválido")
+mocks.reset()
+SC.resetThrottle()
+
+SC.SafeChat(nil, "GUILD")
+assertEq(#mocks.sentChatMessages, 0, "msg nil = no-op (nada enviado)")
+
+SC.SafeChat("ola", nil)
+assertEq(#mocks.sentChatMessages, 0, "canal nil = no-op")
+
+SC.SafeChat("ola", "")
+assertEq(#mocks.sentChatMessages, 0, "canal vazio = no-op")
+
+SC.SafeChat("", "GUILD")
+assertEq(#mocks.sentChatMessages, 0, "msg vazia = no-op")
+
+SC.SafeChat(123, "GUILD")
+assertEq(#mocks.sentChatMessages, 0, "msg numero = no-op")
+
+SC.SafeChat({}, "GUILD")
+assertEq(#mocks.sentChatMessages, 0, "msg tabela = no-op")
+
+-- =========================================================================
 io.write("\n")
 if failures == 0 then
     io.write("[test_safechat] PASS (todos os asserts passaram)\n")
