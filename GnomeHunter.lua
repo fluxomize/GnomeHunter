@@ -1,6 +1,6 @@
--- GnomeHunter v2.9.1 - kill announce: SafeChat primeiro + detector de echo via
---                      CHAT_MSG_GUILD. Se não voltar em 3s, auto-abre chat
---                      editbox pré-preenchido pro usuário só apertar Enter.
+-- GnomeHunter v2.9.2 - fallback silencioso + /gnomo diag pra identificar a
+--                      causa raiz do "announce não chega pra alguns". Default
+--                      do auto-edit mudou pra OFF (atrapalhava no PvP).
 -- Estratégia de kill baseada no Spy (WoW Forever / Interface 16001)
 
 local BOOT = CreateFrame("Frame")
@@ -13,7 +13,13 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- Constantes
     -- =================================================================
     local ADDON_PREFIX   = "GNMHUNT"
-    local VERSION        = "2.9.1"
+    local VERSION        = "2.9.2"
+
+    -- Captura a referência original de SendChatMessage no load, ANTES de qualquer
+    -- outro addon potencialmente hookar o global. Usada por /gnomo diag pra
+    -- comparar com a versão atual e detectar se algum addon substituiu.
+    local ORIGINAL_SendChatMessage = _G.SendChatMessage
+
     local BOUNTY_BONUS   = 10    -- pontos extras pelo bounty de player
     local GUILD_BONUS    = 1     -- pontos extras por matar qualquer um da guild bounty
     local ALERT_COOLDOWN = 60    -- segundos entre alertas do mesmo nome
@@ -61,8 +67,18 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     if GnomeHunterDB.opts.announceDeath == nil then GnomeHunterDB.opts.announceDeath = false end
     -- Se true, quando o kill announce não aparecer de volta em 3s (detectado via
     -- CHAT_MSG_GUILD echo), auto-abre o chat editbox pré-preenchido pra você só
-    -- apertar Enter. Resolve o caso "funciona pra alguns, não pra outros".
-    if GnomeHunterDB.opts.announceAutoEdit == nil then GnomeHunterDB.opts.announceAutoEdit = true end
+    -- apertar Enter. Default DESLIGADO desde v2.9.2 — abrir o editbox no meio
+    -- do PvP atrapalha demais. Pra ligar: /gnomo autoedit.
+    if GnomeHunterDB.opts.announceAutoEdit == nil then GnomeHunterDB.opts.announceAutoEdit = false end
+    -- Migração: força off pra quem já estava com v2.9.1 autoedit=true por default
+    if not GnomeHunterDB.migratedAutoEditOff then
+        GnomeHunterDB.opts.announceAutoEdit = false
+        GnomeHunterDB.migratedAutoEditOff = true
+    end
+
+    -- Log silencioso de falhas de kill announce (echo não chegou em 3s).
+    -- Usado pelo /gnomo diag pra diagnóstico. Rolling buffer de 50 entradas.
+    GnomeHunterDB.announceFailures = GnomeHunterDB.announceFailures or {}
     if GnomeHunterDB.opts.rankView ~= "all" then GnomeHunterDB.opts.rankView = "week" end
 
     -- Ranking semanal: mesma estrutura do geral (kills = pts, kcount = kills brutos),
@@ -930,18 +946,36 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- =================================================================
     local pendingEcho = nil  -- { msg, sentAt, timer }
     local ECHO_TIMEOUT = 3.0
+    local ANNOUNCE_FAILURES_MAX = 50
+    local announceWarningShownAt = -math.huge  -- throttle do aviso no chat local
 
-    local function OfferEditBoxFallback(msg)
-        if ChatFrame_OpenChat then
+    -- Registra a falha no DB pra análise futura (/gnomo diag).
+    -- SEM print por default, SEM popup. No máximo um aviso compacto a cada 5min.
+    local function LogAnnounceFailure(msg)
+        local log = GnomeHunterDB.announceFailures
+        local entry = {
+            at = ServerNow(),
+            msg = string.sub(tostring(msg or ""), 1, 100),
+            sendChatHooked = (_G.SendChatMessage ~= ORIGINAL_SendChatMessage),
+        }
+        log[#log + 1] = entry
+        while #log > ANNOUNCE_FAILURES_MAX do table.remove(log, 1) end
+
+        -- Opt-in: só abre editbox se o usuário habilitou /gnomo autoedit
+        if GnomeHunterDB.opts.announceAutoEdit and ChatFrame_OpenChat then
             ChatFrame_OpenChat("/g " .. msg)
-            Print("|cFFFFAA40Kill announce nao chegou em "..ECHO_TIMEOUT.."s - abri o chat pra voce apertar Enter.|r")
-        else
-            Print("|cFFFFAA40Kill announce nao chegou em "..ECHO_TIMEOUT.."s - use '/gnomo post edit' para abrir manualmente.|r")
+            return
+        end
+
+        -- Aviso compacto no chat local, throttled pra não floodar (5min)
+        local now = (GetTime and GetTime()) or 0
+        if now - announceWarningShownAt >= 300 then
+            announceWarningShownAt = now
+            Print("|cFF888888(kill announce nao chegou no /g. Use '/gnomo diag' pra diagnosticar.)|r")
         end
     end
 
     local function WaitForAnnounceEcho(msg)
-        -- Apenas uma espera ativa por vez. Nova chamada sobrescreve.
         pendingEcho = {
             msg = msg,
             sentAt = (GetTime and GetTime()) or 0,
@@ -950,15 +984,11 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
         if not (C_Timer and C_Timer.After) then return end
         local myEcho = pendingEcho
         C_Timer.After(ECHO_TIMEOUT, function()
-            if myEcho.fired then return end  -- echo chegou, nada a fazer
-            if pendingEcho ~= myEcho then return end  -- substituído por outra msg
+            if myEcho.fired then return end
+            if pendingEcho ~= myEcho then return end
             myEcho.fired = true
             pendingEcho = nil
-            if GnomeHunterDB.opts.announceAutoEdit then
-                OfferEditBoxFallback(myEcho.msg)
-            else
-                Print("|cFFFFAA40Kill announce nao chegou em "..ECHO_TIMEOUT.."s - '/gnomo post edit' pra reenviar manual.|r")
-            end
+            LogAnnounceFailure(myEcho.msg)
         end)
     end
 
@@ -2594,6 +2624,73 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             if GnomeHunterDB.lastKillAnnouncement then
                 Print("Último anúncio: " .. GnomeHunterDB.lastKillAnnouncement:sub(1, 80))
             end
+        elseif cmd == "diag" or cmd == "diagnose" then
+            -- Bateria de testes pra identificar por que o kill announce não chega
+            -- no /g pra alguns players.
+            Print("|cFFFFD100=== Diagnóstico do kill announce ===|r")
+
+            -- 1) Hook detection
+            local hooked = (_G.SendChatMessage ~= ORIGINAL_SendChatMessage)
+            Print(("1) SendChatMessage global %s a referencia original do load"):format(
+                hooked and "|cFFFF4040DIFERE|r (algum addon hookou)" or "|cFF40FF40bate|r"))
+
+            -- 2) Lista addons carregados que podem hookar chat
+            if GetNumAddOns and GetAddOnInfo then
+                local suspects = {}
+                for i = 1, GetNumAddOns() do
+                    local name, _, _, loadable, reason = GetAddOnInfo(i)
+                    local loaded = IsAddOnLoaded and IsAddOnLoaded(i)
+                    if loaded and name then
+                        local ln = string.lower(name)
+                        if string.find(ln, "chat") or string.find(ln, "spam") or
+                           string.find(ln, "filter") or string.find(ln, "prat") then
+                            suspects[#suspects + 1] = name
+                        end
+                    end
+                end
+                if #suspects > 0 then
+                    Print("2) Addons suspeitos carregados: " .. table.concat(suspects, ", "))
+                else
+                    Print("2) Nenhum addon obvio de chat/spam/filter carregado")
+                end
+            end
+
+            -- 3) Combat state
+            local inCombat = InCombatLockdown and InCombatLockdown() or false
+            Print(("3) Combate agora: %s"):format(inCombat and "SIM" or "nao"))
+
+            -- 4) Guild info
+            Print(("4) IsInGuild: %s | opts.announce: %s"):format(
+                tostring(IsInGuild()), tostring(GnomeHunterDB.opts.announce)))
+
+            -- 5) Falhas registradas
+            local failures = GnomeHunterDB.announceFailures or {}
+            Print(("5) Falhas registradas (ultimas %d de %d max):"):format(
+                #failures, ANNOUNCE_FAILURES_MAX))
+            local showN = math.min(5, #failures)
+            for i = #failures - showN + 1, #failures do
+                local f = failures[i]
+                if f then
+                    Print(("   [%s%s]: %s"):format(
+                        date("%d/%m %H:%M", f.at + BRT_OFFSET),
+                        f.sendChatHooked and " HOOKED" or "",
+                        (f.msg or ""):sub(1, 60)))
+                end
+            end
+
+            -- 6) Testes ativos — dispara 3 sends com rótulos diferentes pra ver quais passam
+            Print("|cFFFFD1006) Enviando 3 testes no /g (observe se aparecem):|r")
+            Print("   A) direto via original SendChatMessage")
+            Print("   B) via SafeChat (o addon usa este)")
+            Print("   C) via pcall direto")
+            if ORIGINAL_SendChatMessage then
+                pcall(ORIGINAL_SendChatMessage, "[GH diag A] direto via original", "GUILD")
+            end
+            SafeChat("[GH diag B] via SafeChat", "GUILD")
+            pcall(SendChatMessage, "[GH diag C] via pcall direto", "GUILD")
+            Print("|cFF888888Verifique o /g agora. Se A ou C aparecem mas B nao, SafeChat tem problema.|r")
+            Print("|cFF888888Se B aparece mas kills reais nao, problema e especifico do RegisterKill.|r")
+
         elseif cmd == "migrate" then
             ScheduleRosterRefresh()
             local before = 0
@@ -2642,7 +2739,8 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             Print("  /gnomo alerts           - liga/desliga alerta de bounty próximo")
             Print("  /gnomo announce         - liga/desliga anúncio automático de kills na guild")
             Print("  /gnomo deathannounce    - liga/desliga anúncio de MORTE em open-world PvP (default OFF)")
-            Print("  /gnomo autoedit         - se o announce nao chegar em 3s, auto-abre o chat (default ON)")
+            Print("  /gnomo autoedit         - se o announce nao chegar em 3s, auto-abre o chat (default OFF)")
+            Print("  /gnomo diag             - diagnóstico do kill announce (3 testes isolados + log)")
             Print("  /gnomo minimap          - mostra/oculta botão no minimap")
             Print("  /gnomo testalert        - dispara um alerta de teste")
             Print("  /gnomo bounty <nome completo> [raça entre colchetes]  - define player bounty (oficial)")

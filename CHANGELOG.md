@@ -7,6 +7,27 @@ The GitHub Actions release workflow reads the section matching the release tag
 (e.g. tag `v2.5.0` → section `## [2.5.0]`) and uploads it to CurseForge as the
 changelog for that file. Keep the header format exactly as `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [2.9.2] - 2026-12-04
+
+### Changed
+- **Auto-abrir chat editbox quando o announce falha agora está DESLIGADO por default.** O comportamento da v2.9.1 (abrir automaticamente a caixa de chat pré-preenchida) atrapalhava no meio do PvP. Pra quem quiser o comportamento antigo: `/gnomo autoedit`.
+- Migração: força off pra quem já estava com v2.9.1 (via `GnomeHunterDB.migratedAutoEditOff`).
+
+### Added
+- **`GnomeHunterDB.announceFailures`**: log silencioso (rolling buffer de 50) de todos os kill announces que não receberam echo em 3s. Cada entry registra timestamp, texto, e se `SendChatMessage` era hookeado por outro addon no momento.
+- **`/gnomo diag`**: bateria de diagnóstico pra identificar por que o announce falha pra alguns players:
+  1. Detecta se algum addon hookou `SendChatMessage` (comparando com referência original capturada no load).
+  2. Lista addons carregados cujo nome contém "chat", "spam", "filter" ou "prat" — suspeitos de interceptar.
+  3. Reporta se está em combate.
+  4. Reporta `IsInGuild` e `opts.announce`.
+  5. Mostra as últimas 5 falhas registradas.
+  6. **Dispara 3 testes isolados no /g** com rótulos A/B/C: direto via referência original, via SafeChat, via pcall. Permite isolar qual caminho está sendo bloqueado.
+- **Aviso compacto e throttled** (máximo 1 a cada 5min) no chat local quando o announce falha, só pra avisar que `/gnomo diag` existe. Sem popup, sem interrupção.
+
+### Technical
+- Nova constante `ORIGINAL_SendChatMessage = _G.SendChatMessage` capturada no addon load pra detecção de hook em outras versões.
+- `LogAnnounceFailure` substitui `OfferEditBoxFallback` como ação padrão do timeout do echo detector.
+
 ## [2.9.1] - 2026-12-03
 
 ### Fixed
