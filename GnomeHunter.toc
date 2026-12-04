@@ -3,7 +3,7 @@
 ## Title: GnomeHunter
 ## Notes: Ranking de guild - quem mais matou gnomos
 
-## Version: 2.9.1
+## Version: 2.9.2
 ## Author: Fluxomize
 ## SavedVariables: GnomeHunterDB
 ## LoadSavedVariablesFirst: true
