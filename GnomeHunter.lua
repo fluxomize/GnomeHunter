@@ -1,6 +1,6 @@
--- GnomeHunter v2.9.2 - fallback silencioso + /gnomo diag pra identificar a
---                      causa raiz do "announce não chega pra alguns". Default
---                      do auto-edit mudou pra OFF (atrapalhava no PvP).
+-- GnomeHunter v2.9.3 - defer broadcasts addon-channel pro próximo frame
+--                      (C_Timer.After(0)). Deixa SendChatMessage do announce
+--                      sozinho no frame do PARTY_KILL. Novo /gnomo diag kill.
 -- Estratégia de kill baseada no Spy (WoW Forever / Interface 16001)
 
 local BOOT = CreateFrame("Frame")
@@ -13,7 +13,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- Constantes
     -- =================================================================
     local ADDON_PREFIX   = "GNMHUNT"
-    local VERSION        = "2.9.2"
+    local VERSION        = "2.9.3"
 
     -- Captura a referência original de SendChatMessage no load, ANTES de qualquer
     -- outro addon potencialmente hookar o global. Usada por /gnomo diag pra
@@ -1102,9 +1102,24 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             WaitForAnnounceEcho(msg)
         end
 
-        BroadcastMyScore()
-        if activeId then
-            BroadcastMyEventScore(activeId)
+        -- Diag v2.9.2 confirmou que o SafeChat de slash funciona mas o SafeChat
+        -- dentro de PARTY_KILL falha pra alguns. Hipótese: múltiplos
+        -- SendAddonMessage no mesmo frame competem com SendChatMessage por
+        -- rate-limit do cliente. Diferindo os broadcasts pro próximo frame
+        -- (C_Timer.After(0) ou OnUpdate), o SendChatMessage fica sozinho
+        -- no frame do PARTY_KILL, maximizando a chance de passar.
+        if C_Timer and C_Timer.After then
+            C_Timer.After(0, function()
+                BroadcastMyScore()
+                if activeId then
+                    BroadcastMyEventScore(activeId)
+                end
+            end)
+        else
+            BroadcastMyScore()
+            if activeId then
+                BroadcastMyEventScore(activeId)
+            end
         end
     end
 
@@ -2625,6 +2640,32 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
                 Print("Último anúncio: " .. GnomeHunterDB.lastKillAnnouncement:sub(1, 80))
             end
         elseif cmd == "diag" or cmd == "diagnose" then
+            -- Subcomando "kill": simula o fluxo exato do RegisterKill com valores
+            -- fake, pra reproduzir o bug de PARTY_KILL sem precisar matar alguém.
+            if rest == "kill" then
+                Print("|cFFFFD100=== Diag KILL: simulando RegisterKill com dados fake ===|r")
+                if not IsInGuild() then
+                    Print("|cFFFF4040Voce nao esta em uma guild.|r")
+                    return
+                end
+                if not GnomeHunterDB.opts.announce then
+                    Print("|cFFFF4040opts.announce esta OFF. Ligue com '/gnomo announce'.|r")
+                    return
+                end
+                -- Replica exatamente o que RegisterKill faz: SafeChat + Broadcast(s) deferidos.
+                local fakeMsg = ("[DIAG] %s abateu o gnomo TesteDiag [lvl 60] (+1 pt)"):format(playerName or "Alguém")
+                GnomeHunterDB.lastKillAnnouncement = fakeMsg
+                SafeChat(fakeMsg, "GUILD")
+                WaitForAnnounceEcho(fakeMsg)
+                if C_Timer and C_Timer.After then
+                    C_Timer.After(0, function()
+                        BroadcastMyScore()
+                    end)
+                end
+                Print("|cFF888888Observe o /g. Se '[DIAG]...' aparecer, PARTY_KILL funcionaria.|r")
+                Print("|cFF888888Se nao aparecer, o bug NAO e sobre volume de broadcasts.|r")
+                return
+            end
             -- Bateria de testes pra identificar por que o kill announce não chega
             -- no /g pra alguns players.
             Print("|cFFFFD100=== Diagnóstico do kill announce ===|r")
