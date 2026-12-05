@@ -7,6 +7,16 @@ The GitHub Actions release workflow reads the section matching the release tag
 (e.g. tag `v2.5.0` → section `## [2.5.0]`) and uploads it to CurseForge as the
 changelog for that file. Keep the header format exactly as `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [2.9.3] - 2026-12-05
+
+### Fixed (investigativo)
+- **Tentativa concreta pra resolver o kill announce que não chega no /g pra alguns players.** O `/gnomo diag` da v2.9.2 confirmou (pelo Fluxomize) que as três variantes de `SendChatMessage` funcionam quando chamadas de slash command (hardware event). A diferença é que o `RegisterKill` chamado do handler `PARTY_KILL` dispara `SendChatMessage` + múltiplos `SendAddonMessage` no mesmo frame — a hipótese é competição por rate-limit do cliente.
+- **Mudança**: `BroadcastMyScore` e `BroadcastMyEventScore` agora são deferidos via `C_Timer.After(0, ...)` depois do `SafeChat`. Isso deixa o `SendChatMessage` do announce sozinho no frame do `PARTY_KILL`, enquanto os addon messages rodam no frame seguinte (invisível pro usuário, sem perda funcional).
+- O Capixaba na v2.6.0 anuncia direto do `PARTY_KILL` com sucesso, presumivelmente porque a v2.6.0 fazia muito menos broadcasts por kill. Essa mudança aproxima o v2.9.x do comportamento atômico da v2.6.0 sem perder as features de sync.
+
+### Added
+- **`/gnomo diag kill`**: subcomando novo que simula o fluxo exato do `RegisterKill` com valores fake. Dispara `SafeChat` + `BroadcastMyScore` deferido como se fosse um kill real, mas sem precisar matar alguém. Serve pra testar o fix em ambiente controlado — se `[DIAG] ... abateu o gnomo TesteDiag ...` aparece no `/g`, o fluxo funciona; se não, o problema é mais fundo que competição de frame.
+
 ## [2.9.2] - 2026-12-04
 
 ### Changed
