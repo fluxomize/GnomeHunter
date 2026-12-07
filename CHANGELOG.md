@@ -7,6 +7,13 @@ The GitHub Actions release workflow reads the section matching the release tag
 (e.g. tag `v2.5.0` → section `## [2.5.0]`) and uploads it to CurseForge as the
 changelog for that file. Keep the header format exactly as `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [2.10.2] - 2026-12-07
+
+### Fixed
+- **Erro Lua em BG persistiu mesmo depois da v2.10.1.** O fix anterior cobriu `CHAT_MSG_GUILD` e `CHAT_MSG_ADDON`, mas pode haver outros caminhos (ou o próprio `issecretvalue` do Forever pode ter comportamento quirky). Duas mudanças defensivas:
+  - **`IsSecret` agora usa `pcall(issecretvalue, v)`**: se a função não existir ou se a chamada em si lançar erro, retorna `true` (conservador — trata como secret). Antes podia propagar erro silenciosamente antes mesmo do caller checar.
+  - **`MainHandler` inteiro envolto em `pcall`**: funciona como última linha de defesa contra qualquer erro Lua em qualquer handler de evento, incluindo bugs futuros. Erros são logados no chat local (throttled 30s) mostrando qual evento causou e a mensagem, em vez de propagar pro WoW e mostrar a caixinha genérica "AddOn error".
+
 ## [2.10.1] - 2026-12-07
 
 ### Fixed

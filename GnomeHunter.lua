@@ -1,5 +1,6 @@
--- GnomeHunter v2.10.1 - hotfix: secret string taint em CHAT_MSG_GUILD e
---                       CHAT_MSG_ADDON handlers quebrava com erro Lua em BG.
+-- GnomeHunter v2.10.2 - hotfix mais robusto pro secret string taint:
+--                       IsSecret com pcall e MainHandler envolto em pcall
+--                       como última linha de defesa (nunca mais crash em BG).
 -- Estratégia de kill baseada no Spy (WoW Forever / Interface 16001)
 
 local BOOT = CreateFrame("Frame")
@@ -12,7 +13,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- Constantes
     -- =================================================================
     local ADDON_PREFIX   = "GNMHUNT"
-    local VERSION        = "2.10.1"
+    local VERSION        = "2.10.2"
 
     -- Captura a referência original de SendChatMessage no load, ANTES de qualquer
     -- outro addon potencialmente hookar o global. Usada por /gnomo diag pra
@@ -209,8 +210,17 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- =================================================================
     -- Helpers de valor secreto (Forever)
     -- =================================================================
+    -- issecretvalue() não é nativa de Lua — é uma função global injetada pelo
+    -- cliente do Forever. Em alguns contextos (ou se a função não existe em
+    -- certas versões), chamá-la direto com um secret value pode lançar erro
+    -- antes mesmo do caller conseguir checar o retorno. Envolvemos em pcall
+    -- pra garantir que IsSecret() nunca lança — pior caso: devolve true (trata
+    -- como secret por precaução, retornando nil em Readable).
     local function IsSecret(v)
-        return issecretvalue ~= nil and issecretvalue(v) == true
+        if type(issecretvalue) ~= "function" then return false end
+        local ok, res = pcall(issecretvalue, v)
+        if not ok then return true end  -- conservador: se pcall falhou, assume secret
+        return res == true
     end
     local function Readable(v)
         if v == nil or IsSecret(v) then return nil end
@@ -3401,7 +3411,20 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     _G.SLASH_GNOMEHUNTER3 = "/gnomehunter"
     SlashCmdList["GNOMEHUNTER"] = SlashHandler
 
-    self:SetScript("OnEvent", MainHandler)
+    -- Wrapper pcall ao redor do MainHandler como ultima linha de defesa
+    -- contra erros Lua causados por secret values ou outros edge cases em BG.
+    -- Loga a falha no chat local (throttled) em vez de propagar pro WoW.
+    local lastMainHandlerErrorAt = -math.huge
+    self:SetScript("OnEvent", function(frame, event, a1, a2, a3, a4)
+        local ok, err = pcall(MainHandler, frame, event, a1, a2, a3, a4)
+        if not ok then
+            local now = GetTime and GetTime() or 0
+            if now - lastMainHandlerErrorAt >= 30 then
+                lastMainHandlerErrorAt = now
+                Print(("|cFFFF4040MainHandler erro em %s:|r %s"):format(event, tostring(err)))
+            end
+        end
+    end)
 
     local function SafeReg(evt)
         local ok = pcall(self.RegisterEvent, self, evt)
