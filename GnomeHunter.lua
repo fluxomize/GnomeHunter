@@ -1,6 +1,6 @@
--- GnomeHunter v2.9.3 - defer broadcasts addon-channel pro próximo frame
---                      (C_Timer.After(0)). Deixa SendChatMessage do announce
---                      sozinho no frame do PARTY_KILL. Novo /gnomo diag kill.
+-- GnomeHunter v2.10.0 - analíticos do kill log: /gnomo stats por classe,
+--                       range de nível, período do dia (BRT) e raça. Classe
+--                       é agora capturada via UnitClass e persistida.
 -- Estratégia de kill baseada no Spy (WoW Forever / Interface 16001)
 
 local BOOT = CreateFrame("Frame")
@@ -13,7 +13,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- Constantes
     -- =================================================================
     local ADDON_PREFIX   = "GNMHUNT"
-    local VERSION        = "2.9.3"
+    local VERSION        = "2.10.0"
 
     -- Captura a referência original de SendChatMessage no load, ANTES de qualquer
     -- outro addon potencialmente hookar o global. Usada por /gnomo diag pra
@@ -133,6 +133,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     local guidName   = {}   -- GUID -> nome
     local guidGuild  = {}   -- GUID -> nome da guild
     local guidLevel  = {}   -- GUID -> nível do player
+    local guidClass  = {}   -- GUID -> classe inglesa (WARRIOR, MAGE, PRIEST, ...)
     local guildSet   = {}   -- normKey -> nome original (roster atual)
     local lastAlertAt = {}  -- [key] = GetTime() último alerta
 
@@ -918,6 +919,13 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
                 guidLevel[guid] = lvl
             end
         end
+        if UnitClass then
+            local _, englishClass = UnitClass(unit)
+            englishClass = Readable(englishClass)
+            if type(englishClass) == "string" and englishClass ~= "" then
+                guidClass[guid] = englishClass
+            end
+        end
 
         -- Alerta de player bounty (match tolerante: "Xulu" bate em "Xulu-Brulesca")
         local b = GnomeHunterDB.bounty
@@ -1006,7 +1014,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
         end
     end
 
-    local function RegisterKill(victimName, victimRace, victimGuild, victimLevel)
+    local function RegisterKill(victimName, victimRace, victimGuild, victimLevel, victimClass)
         if type(playerName) ~= "string" or playerName == "" then
             -- Guard: se playerName ainda não foi resolvido, não dá pra atribuir
             -- GnomeHunterDB.kills[nil/""] sem lançar erro Lua. Pode acontecer
@@ -1054,6 +1062,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             at      = ServerNow(),
             pts     = pts,
             race    = victimRace,
+            class   = victimClass,
             victim  = victimName,
             lvl     = victimLevel,
             eventId = activeId,
@@ -2639,6 +2648,101 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             if GnomeHunterDB.lastKillAnnouncement then
                 Print("Último anúncio: " .. GnomeHunterDB.lastKillAnnouncement:sub(1, 80))
             end
+        elseif cmd == "stats" or cmd == "estatisticas" then
+            -- Breakdowns analíticos do killLog LOCAL (só seus kills).
+            -- Subcomandos: class, lvl, time, all (default).
+            local sub = (rest == "" and "all") or rest
+            local log = GnomeHunterDB.killLog or {}
+            if #log == 0 then
+                Print("Kill log vazio. Mate alguns gnomos primeiro!")
+                return
+            end
+            local function sortedBuckets(t, keyFmt)
+                local arr = {}
+                for k, v in pairs(t) do arr[#arr+1] = { key = k, n = v } end
+                table.sort(arr, function(a, b) return a.n > b.n end)
+                return arr
+            end
+            local function printBuckets(label, buckets, topN)
+                topN = topN or 10
+                if #buckets == 0 then
+                    Print(("|cFF888888  (nenhum dado de %s)|r"):format(label))
+                    return
+                end
+                for i = 1, math.min(topN, #buckets) do
+                    Print(("  %d. |cFFFFD100%s|r - %d kills"):format(i, buckets[i].key, buckets[i].n))
+                end
+            end
+
+            if sub == "class" or sub == "classe" or sub == "all" then
+                Print("|cFFFFD100=== Classes mais abatidas (top 10) ===|r")
+                local byClass = {}
+                local totalWithClass = 0
+                for _, k in ipairs(log) do
+                    if k.class then
+                        byClass[k.class] = (byClass[k.class] or 0) + 1
+                        totalWithClass = totalWithClass + 1
+                    end
+                end
+                local unknown = #log - totalWithClass
+                printBuckets("classe", sortedBuckets(byClass))
+                if unknown > 0 then
+                    Print(("|cFF888888  (%d kills sem classe registrada - versões anteriores a v2.10.0)|r"):format(unknown))
+                end
+            end
+
+            if sub == "lvl" or sub == "level" or sub == "nivel" or sub == "all" then
+                Print("|cFFFFD100=== Range de nivel (todos os kills) ===|r")
+                local ranges = { ["1-19"] = 0, ["20-39"] = 0, ["40-49"] = 0,
+                                 ["50-59"] = 0, ["60"] = 0, ["?"] = 0 }
+                local order = { "1-19", "20-39", "40-49", "50-59", "60", "?" }
+                for _, k in ipairs(log) do
+                    local l = k.lvl
+                    if type(l) ~= "number" or l <= 0 then
+                        ranges["?"] = ranges["?"] + 1
+                    elseif l <= 19 then ranges["1-19"] = ranges["1-19"] + 1
+                    elseif l <= 39 then ranges["20-39"] = ranges["20-39"] + 1
+                    elseif l <= 49 then ranges["40-49"] = ranges["40-49"] + 1
+                    elseif l <= 59 then ranges["50-59"] = ranges["50-59"] + 1
+                    else              ranges["60"]    = ranges["60"]    + 1 end
+                end
+                for _, r in ipairs(order) do
+                    Print(("  |cFFFFD100%s|r - %d kills"):format(r, ranges[r]))
+                end
+            end
+
+            if sub == "time" or sub == "hora" or sub == "all" then
+                Print("|cFFFFD100=== Por periodo do dia (hora do servidor em BRT) ===|r")
+                local periods = { manha = 0, tarde = 0, noite = 0, madrugada = 0 }
+                for _, k in ipairs(log) do
+                    if type(k.at) == "number" then
+                        local brt = k.at + BRT_OFFSET
+                        local h = math.floor((brt % 86400) / 3600)
+                        if     h < 6  then periods.madrugada = periods.madrugada + 1
+                        elseif h < 12 then periods.manha     = periods.manha + 1
+                        elseif h < 18 then periods.tarde     = periods.tarde + 1
+                        else               periods.noite     = periods.noite + 1 end
+                    end
+                end
+                Print(("  |cFFFFD100Manha (6-12):|r    %d kills"):format(periods.manha))
+                Print(("  |cFFFFD100Tarde (12-18):|r   %d kills"):format(periods.tarde))
+                Print(("  |cFFFFD100Noite (18-24):|r   %d kills"):format(periods.noite))
+                Print(("  |cFFFFD100Madrugada (0-6):|r %d kills"):format(periods.madrugada))
+            end
+
+            if sub == "race" or sub == "raca" or sub == "all" then
+                Print("|cFFFFD100=== Racas mais abatidas (top 10) ===|r")
+                local byRace = {}
+                for _, k in ipairs(log) do
+                    if k.race then byRace[k.race] = (byRace[k.race] or 0) + 1 end
+                end
+                printBuckets("raca", sortedBuckets(byRace))
+            end
+
+            if sub == "all" then
+                Print(("|cFFFFD100=== Total ===|r %d kills registrados no log local"):format(#log))
+            end
+
         elseif cmd == "diag" or cmd == "diagnose" then
             -- Subcomando "kill": simula o fluxo exato do RegisterKill com valores
             -- fake, pra reproduzir o bug de PARTY_KILL sem precisar matar alguém.
@@ -2782,6 +2886,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             Print("  /gnomo deathannounce    - liga/desliga anúncio de MORTE em open-world PvP (default OFF)")
             Print("  /gnomo autoedit         - se o announce nao chegar em 3s, auto-abre o chat (default OFF)")
             Print("  /gnomo diag             - diagnóstico do kill announce (3 testes isolados + log)")
+            Print("  /gnomo stats [class|lvl|time|race|all] - estatisticas analiticas do seu kill log")
             Print("  /gnomo minimap          - mostra/oculta botão no minimap")
             Print("  /gnomo testalert        - dispara um alerta de teste")
             Print("  /gnomo bounty <nome completo> [raça entre colchetes]  - define player bounty (oficial)")
@@ -2965,6 +3070,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             local name  = guidName[targetGUID]
             local gname = guidGuild[targetGUID]
             local lvl   = guidLevel[targetGUID]
+            local class = guidClass[targetGUID]
 
             local pb = GnomeHunterDB.bounty
             local gb = GnomeHunterDB.guildBounty
@@ -2974,12 +3080,13 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
                 and string.lower(gname) == string.lower(gb.name)
 
             if race == "Gnome" or isPlayerBounty or isGuildBounty then
-                RegisterKill(name or "um inimigo", race, gname, lvl)
+                RegisterKill(name or "um inimigo", race, gname, lvl, class)
                 RefreshRankFrame()
                 guidRace[targetGUID]  = nil
                 guidName[targetGUID]  = nil
                 guidGuild[targetGUID] = nil
                 guidLevel[targetGUID] = nil
+                guidClass[targetGUID] = nil
             end
 
         elseif event == "CHAT_MSG_GUILD" then

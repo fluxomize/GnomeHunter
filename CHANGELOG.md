@@ -7,6 +7,21 @@ The GitHub Actions release workflow reads the section matching the release tag
 (e.g. tag `v2.5.0` → section `## [2.5.0]`) and uploads it to CurseForge as the
 changelog for that file. Keep the header format exactly as `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [2.10.0] - 2026-12-07
+
+### Added
+- **`/gnomo stats`** com breakdowns analíticos do seu kill log local (os 5000 kills mais recentes gravados). Subcomandos:
+  - `/gnomo stats class` — top 10 classes que você mais abateu (Warrior, Mage, Priest, etc.)
+  - `/gnomo stats lvl` — distribuição por range de nível (1-19, 20-39, 40-49, 50-59, 60, ?)
+  - `/gnomo stats time` — kills por período do dia em BRT (manhã, tarde, noite, madrugada)
+  - `/gnomo stats race` — top 10 raças abatidas
+  - `/gnomo stats` (sem argumentos) — dashboard completo com todos acima + total
+- **Classe do alvo** é agora capturada via `UnitClass(unit)` no `ScanUnit`, cacheada por GUID (`guidClass`), passada pro `RegisterKill` e persistida em `GnomeHunterDB.killLog[i].class`. Kills de versões anteriores aparecem como "sem classe registrada" nos breakdowns.
+
+### Scope
+- Fase 1: rankings analíticos **locais** apenas (cada cliente vê os próprios kills). Fase 2 (sync agregado por classe/range entre clientes da guild) fica pra decisão futura quando houver tração.
+- Zero mudança no protocolo de rede ou no sync. Clientes v2.9.x continuam participando normalmente.
+
 ## [2.9.3] - 2026-12-05
 
 ### Fixed (investigativo)
