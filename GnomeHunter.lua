@@ -1,6 +1,5 @@
--- GnomeHunter v2.10.0 - analíticos do kill log: /gnomo stats por classe,
---                       range de nível, período do dia (BRT) e raça. Classe
---                       é agora capturada via UnitClass e persistida.
+-- GnomeHunter v2.10.1 - hotfix: secret string taint em CHAT_MSG_GUILD e
+--                       CHAT_MSG_ADDON handlers quebrava com erro Lua em BG.
 -- Estratégia de kill baseada no Spy (WoW Forever / Interface 16001)
 
 local BOOT = CreateFrame("Frame")
@@ -13,7 +12,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- Constantes
     -- =================================================================
     local ADDON_PREFIX   = "GNMHUNT"
-    local VERSION        = "2.10.0"
+    local VERSION        = "2.10.1"
 
     -- Captura a referência original de SendChatMessage no load, ANTES de qualquer
     -- outro addon potencialmente hookar o global. Usada por /gnomo diag pra
@@ -3092,16 +3091,25 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
         elseif event == "CHAT_MSG_GUILD" then
             -- Detector de echo do próprio anúncio. arg1 = texto da msg, arg2 = autor
             -- com realm ("Nome-Realm" ou só "Nome"). Extraímos só o nome.
-            local msgText = arg1
-            local authorFull = arg2 or ""
+            -- Em BG, arg2 pode ser um secret string value (tainting proteção) - envolve
+            -- com Readable() pra não disparar erro Lua ao chamar string.match.
+            local msgText = Readable(arg1)
+            local authorFull = Readable(arg2) or ""
+            if type(msgText) ~= "string" or type(authorFull) ~= "string" then return end
             local authorName = string.match(authorFull, "^([^-]+)") or authorFull
-            if type(msgText) == "string" and authorName ~= "" then
+            if msgText ~= "" and authorName ~= "" then
                 NoteGuildChatEcho(msgText, authorName)
             end
 
         elseif event == "CHAT_MSG_ADDON" then
-            local prefix, message, channel, sender = arg1, arg2, arg3, arg4
-            if prefix ~= ADDON_PREFIX or not sender then return end
+            -- Em BG, prefix/message/sender podem ser secret string values. Envolve
+            -- com Readable() pra evitar erro Lua em string.match/find subsequente.
+            local prefix  = Readable(arg1)
+            local message = Readable(arg2)
+            local channel = Readable(arg3)
+            local sender  = Readable(arg4)
+            if prefix ~= ADDON_PREFIX or type(sender) ~= "string" or sender == "" then return end
+            if type(message) ~= "string" then return end
             local senderName = string.match(sender, "^([^-]+)") or sender
             if senderName == playerName then return end
             local cmd = string.match(message, "^([^:]+):")

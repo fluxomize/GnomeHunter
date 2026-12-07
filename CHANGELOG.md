@@ -7,6 +7,17 @@ The GitHub Actions release workflow reads the section matching the release tag
 (e.g. tag `v2.5.0` → section `## [2.5.0]`) and uploads it to CurseForge as the
 changelog for that file. Keep the header format exactly as `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [2.10.1] - 2026-12-07
+
+### Fixed
+- **Erro Lua "attempt to perform string conversion on a secret string value"** no handler `CHAT_MSG_GUILD` (introduzido na v2.9.1) e no `CHAT_MSG_ADDON`. Em battlegrounds, o servidor do Forever retorna os argumentos desses eventos (texto da mensagem, autor, sender, prefix) como **secret string values** — proteção de anti-tainting pra esconder informações identitárias dentro do BG. Chamar `string.match(secretValue, "...")` disparava:
+  ```
+  Message: attempt to perform string conversion on a secret string value (execution tainted by 'GnomeHunter')
+  Stack: [C]: in function 'match'
+         GnomeHunter.lua:3097
+  ```
+- **Fix**: envolve `arg1`..`arg4` com `Readable()` (helper que já existe e detecta `issecretvalue`) antes de qualquer operação de string. Em BG, agora retorna cedo silenciosamente em vez de crashar.
+
 ## [2.10.0] - 2026-12-07
 
 ### Added
