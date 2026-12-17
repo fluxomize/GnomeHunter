@@ -7,6 +7,61 @@ The GitHub Actions release workflow reads the section matching the release tag
 (e.g. tag `v2.5.0` → section `## [2.5.0]`) and uploads it to CurseForge as the
 changelog for that file. Keep the header format exactly as `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [2.11.0] - 2026-12-13
+
+### Added
+- **Nova aba "Stats" na UI** (ao lado de Semanal/Geral/Evento) com breakdowns visuais do seu killLog local:
+  - **3 cards no topo**: total de kills, players únicos abatidos, pontos totais.
+  - **Top 3 raças** (excluindo Gnome, por ser o alvo óbvio) com medalhas ouro/prata/bronze.
+  - **Top 3 classes** mais abatidas (Warrior, Mage, Priest, etc.) com nomes em PT.
+  - **Top 3 guilds inimigas** — contagem de kills por guild do alvo.
+  - **Toggle Meu|Guild** no topo direito do painel. "Meu" (dados locais) é default e está funcional. "Guild" fica desabilitado com tooltip "em breve" — Fase 2 vai adicionar sync agregado entre clientes.
+- **Guild do alvo agora é persistida em `GnomeHunterDB.killLog[i].guild`**. Kills anteriores (v2.10.x e antes) não tinham esse campo, então o Top 3 Guilds só reflete kills feitos a partir desta versão.
+
+### Changed
+- `rankView` aceita os valores `week|all|event|stats` (antes só `week|all` eram aceitos, então uma seleção de `stats` sobreviveria a `/reload`).
+- Adiciona `BuildStatsReport(log, opts)` como função reutilizável — usada tanto pela aba Stats quanto pelo `/gnomo stats` no futuro (slash ainda calcula tudo inline; migração opcional).
+
+### UI
+- **Janela do addon 15% maior** (`SetScale(1.15)`) pra melhor leitura dos cards e listas.
+- **Badge do estado do evento e botões `+ Novo` / `Cancelar` agora só aparecem na aba Evento** — antes, um evento cancelado mostrava o badge "CANCELADO" nas outras abas e empurrava o botão `+ Novo` pra fora do frame. Fix do overflow horizontal causado pela adição da tab Stats.
+
+### Tests
+- `tests/test_stats.lua` cobre casos: log vazio, exclusão de raça, topN, períodos do dia, entries parciais (sem race/class/guild).
+
+## [2.10.2] - 2026-12-07
+
+### Fixed
+- **Erro Lua em BG persistiu mesmo depois da v2.10.1.** O fix anterior cobriu `CHAT_MSG_GUILD` e `CHAT_MSG_ADDON`, mas pode haver outros caminhos (ou o próprio `issecretvalue` do Forever pode ter comportamento quirky). Duas mudanças defensivas:
+  - **`IsSecret` agora usa `pcall(issecretvalue, v)`**: se a função não existir ou se a chamada em si lançar erro, retorna `true` (conservador — trata como secret). Antes podia propagar erro silenciosamente antes mesmo do caller checar.
+  - **`MainHandler` inteiro envolto em `pcall`**: funciona como última linha de defesa contra qualquer erro Lua em qualquer handler de evento, incluindo bugs futuros. Erros são logados no chat local (throttled 30s) mostrando qual evento causou e a mensagem, em vez de propagar pro WoW e mostrar a caixinha genérica "AddOn error".
+
+## [2.10.1] - 2026-12-07
+
+### Fixed
+- **Erro Lua "attempt to perform string conversion on a secret string value"** no handler `CHAT_MSG_GUILD` (introduzido na v2.9.1) e no `CHAT_MSG_ADDON`. Em battlegrounds, o servidor do Forever retorna os argumentos desses eventos (texto da mensagem, autor, sender, prefix) como **secret string values** — proteção de anti-tainting pra esconder informações identitárias dentro do BG. Chamar `string.match(secretValue, "...")` disparava:
+  ```
+  Message: attempt to perform string conversion on a secret string value (execution tainted by 'GnomeHunter')
+  Stack: [C]: in function 'match'
+         GnomeHunter.lua:3097
+  ```
+- **Fix**: envolve `arg1`..`arg4` com `Readable()` (helper que já existe e detecta `issecretvalue`) antes de qualquer operação de string. Em BG, agora retorna cedo silenciosamente em vez de crashar.
+
+## [2.10.0] - 2026-12-07
+
+### Added
+- **`/gnomo stats`** com breakdowns analíticos do seu kill log local (os 5000 kills mais recentes gravados). Subcomandos:
+  - `/gnomo stats class` — top 10 classes que você mais abateu (Warrior, Mage, Priest, etc.)
+  - `/gnomo stats lvl` — distribuição por range de nível (1-19, 20-39, 40-49, 50-59, 60, ?)
+  - `/gnomo stats time` — kills por período do dia em BRT (manhã, tarde, noite, madrugada)
+  - `/gnomo stats race` — top 10 raças abatidas
+  - `/gnomo stats` (sem argumentos) — dashboard completo com todos acima + total
+- **Classe do alvo** é agora capturada via `UnitClass(unit)` no `ScanUnit`, cacheada por GUID (`guidClass`), passada pro `RegisterKill` e persistida em `GnomeHunterDB.killLog[i].class`. Kills de versões anteriores aparecem como "sem classe registrada" nos breakdowns.
+
+### Scope
+- Fase 1: rankings analíticos **locais** apenas (cada cliente vê os próprios kills). Fase 2 (sync agregado por classe/range entre clientes da guild) fica pra decisão futura quando houver tração.
+- Zero mudança no protocolo de rede ou no sync. Clientes v2.9.x continuam participando normalmente.
+
 ## [2.9.3] - 2026-12-05
 
 ### Fixed (investigativo)

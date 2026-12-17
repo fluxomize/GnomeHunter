@@ -1,6 +1,9 @@
--- GnomeHunter v2.9.3 - defer broadcasts addon-channel pro próximo frame
---                      (C_Timer.After(0)). Deixa SendChatMessage do announce
---                      sozinho no frame do PARTY_KILL. Novo /gnomo diag kill.
+-- GnomeHunter v2.11.0 - nova aba Stats na UI com breakdowns visuais
+--                       do killLog local: total kills, players únicos, pontos,
+--                       top 3 raças (sem Gnome), top 3 classes e top 3 guilds
+--                       inimigas. Toggle Meu|Guild (Guild desabilitado até
+--                       Fase 2 ter sync agregado). Guild do alvo agora é
+--                       persistida no killLog pra alimentar o breakdown.
 -- Estratégia de kill baseada no Spy (WoW Forever / Interface 16001)
 
 local BOOT = CreateFrame("Frame")
@@ -13,7 +16,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- Constantes
     -- =================================================================
     local ADDON_PREFIX   = "GNMHUNT"
-    local VERSION        = "2.9.3"
+    local VERSION        = "2.11.0"
 
     -- Captura a referência original de SendChatMessage no load, ANTES de qualquer
     -- outro addon potencialmente hookar o global. Usada por /gnomo diag pra
@@ -79,7 +82,13 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- Log silencioso de falhas de kill announce (echo não chegou em 3s).
     -- Usado pelo /gnomo diag pra diagnóstico. Rolling buffer de 50 entradas.
     GnomeHunterDB.announceFailures = GnomeHunterDB.announceFailures or {}
-    if GnomeHunterDB.opts.rankView ~= "all" then GnomeHunterDB.opts.rankView = "week" end
+    do
+        local v = GnomeHunterDB.opts.rankView
+        if v ~= "all" and v ~= "event" and v ~= "stats" then
+            GnomeHunterDB.opts.rankView = "week"
+        end
+    end
+    GnomeHunterDB.opts.statsScope = GnomeHunterDB.opts.statsScope or "mine"
 
     -- Ranking semanal: mesma estrutura do geral (kills = pts, kcount = kills brutos),
     -- mais o weekId da semana a que esses números pertencem.
@@ -133,6 +142,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     local guidName   = {}   -- GUID -> nome
     local guidGuild  = {}   -- GUID -> nome da guild
     local guidLevel  = {}   -- GUID -> nível do player
+    local guidClass  = {}   -- GUID -> classe inglesa (WARRIOR, MAGE, PRIEST, ...)
     local guildSet   = {}   -- normKey -> nome original (roster atual)
     local lastAlertAt = {}  -- [key] = GetTime() último alerta
 
@@ -195,11 +205,16 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     local rankFrame
     local bountyPlayerText, bountyGuildText
     local scoreText, rankText, scoreLabel
-    local tabWeek, tabAll, tabEvent, eventStateBadge, footerHint
+    local tabWeek, tabAll, tabEvent, tabStats, eventStateBadge, footerHint, rhRight
     local rankLines = {}
     local guildCheck, alertCheck, announceCheck
     local btnSetBounty, btnSetGuildBounty, btnClearBounty, btnReset
     local btnPublish, btnHelp, btnCreateEvent, btnCancelEvent
+    -- Widgets da aba Stats (criados em BuildGUI)
+    local statsPanel
+    local statsCardKills, statsCardPlayers, statsCardPts
+    local statsSecRaces, statsSecClasses, statsSecGuilds
+    local tabScopeMine, tabScopeGuild
 
     -- Forward declaration (ScheduleRosterRefresh e outras helpers chamam antes da definição)
     local RefreshRankFrame
@@ -209,8 +224,17 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     -- =================================================================
     -- Helpers de valor secreto (Forever)
     -- =================================================================
+    -- issecretvalue() não é nativa de Lua — é uma função global injetada pelo
+    -- cliente do Forever. Em alguns contextos (ou se a função não existe em
+    -- certas versões), chamá-la direto com um secret value pode lançar erro
+    -- antes mesmo do caller conseguir checar o retorno. Envolvemos em pcall
+    -- pra garantir que IsSecret() nunca lança — pior caso: devolve true (trata
+    -- como secret por precaução, retornando nil em Readable).
     local function IsSecret(v)
-        return issecretvalue ~= nil and issecretvalue(v) == true
+        if type(issecretvalue) ~= "function" then return false end
+        local ok, res = pcall(issecretvalue, v)
+        if not ok then return true end  -- conservador: se pcall falhou, assume secret
+        return res == true
     end
     local function Readable(v)
         if v == nil or IsSecret(v) then return nil end
@@ -918,6 +942,13 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
                 guidLevel[guid] = lvl
             end
         end
+        if UnitClass then
+            local _, englishClass = UnitClass(unit)
+            englishClass = Readable(englishClass)
+            if type(englishClass) == "string" and englishClass ~= "" then
+                guidClass[guid] = englishClass
+            end
+        end
 
         -- Alerta de player bounty (match tolerante: "Xulu" bate em "Xulu-Brulesca")
         local b = GnomeHunterDB.bounty
@@ -1006,7 +1037,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
         end
     end
 
-    local function RegisterKill(victimName, victimRace, victimGuild, victimLevel)
+    local function RegisterKill(victimName, victimRace, victimGuild, victimLevel, victimClass)
         if type(playerName) ~= "string" or playerName == "" then
             -- Guard: se playerName ainda não foi resolvido, não dá pra atribuir
             -- GnomeHunterDB.kills[nil/""] sem lançar erro Lua. Pode acontecer
@@ -1049,11 +1080,15 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             activeId = nil  -- não há evento válido pra esse kill
         end
 
-        -- Append no kill log local (histórico individual)
+        -- Append no kill log local (histórico individual).
+        -- 'guild' é nome da guild do alvo (nil quando sem guild). Usado pelo
+        -- BuildStatsReport para o Top 3 Guilds Inimigas da aba Stats.
         AppendKillLog({
             at      = ServerNow(),
             pts     = pts,
             race    = victimRace,
+            class   = victimClass,
+            guild   = victimGuild,
             victim  = victimName,
             lvl     = victimLevel,
             eventId = activeId,
@@ -1096,9 +1131,13 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
                 msg = ("%s abateu o gnomo %s%s (+%d pt)"):format(me, target, lvlTag, pts)
             end
             GnomeHunterDB.lastKillAnnouncement = msg
-            SafeChat(msg, "GUILD")
-            -- Arma o detector de echo (ver CHAT_MSG_GUILD no MainHandler).
-            -- Se a msg não voltar em ~3s, auto-fallback pro editbox.
+            -- IGUAL v2.6.0 (que funciona pro Capixaba): chama SendChatMessage
+            -- DIRETO, sem pcall, sem wrapper. Teoria: o pcall ao redor do
+            -- SendChatMessage em contexto de event handler (PARTY_KILL) pode
+            -- estar triggando algum filtro do server que não triggra em slash.
+            -- Único escape de | é feito aqui mesmo.
+            local safeMsg = msg:gsub("|", "||")
+            SendChatMessage(safeMsg, "GUILD")
             WaitForAnnounceEcho(msg)
         end
 
@@ -1245,6 +1284,103 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     end
 
     -- =================================================================
+    -- Estatísticas (breakdowns do killLog local)
+    -- =================================================================
+    -- UnitClass() devolve englishClass em MAIUSCULAS; mapeia pra PT pra UI.
+    -- Classes desconhecidas caem no fallback (nome original).
+    local CLASS_PT = {
+        WARRIOR = "Guerreiro", PALADIN = "Paladino", HUNTER = "Caçador",
+        ROGUE   = "Ladino",    PRIEST  = "Sacerdote", SHAMAN = "Xamã",
+        MAGE    = "Mago",      WARLOCK = "Bruxo",     DRUID  = "Druida",
+        DEATHKNIGHT = "DK",    MONK    = "Monge",     DEMONHUNTER = "Demon Hunter",
+    }
+
+    -- Nome amigável de raça (UI). Nomes inglês crus funcionam ok, mas Gnome
+    -- é tratado à parte por ser o alvo principal (excluído do top 3).
+    local function RaceLabel(race)
+        return race or "?"
+    end
+    local function ClassLabel(class)
+        if not class then return "?" end
+        return CLASS_PT[class] or class
+    end
+
+    -- Monta breakdowns do killLog.
+    --   opts.topN       - quantos no topo (default 3)
+    --   opts.excludeRace - raça a ignorar nos topRaces (ex: "Gnome")
+    -- Retorna:
+    --   { totalKills, totalPts, uniquePlayers,
+    --     topRaces   = {{name, count, pts}, ...}
+    --     topClasses = {{name, count, pts}, ...}  -- name é englishClass
+    --     topGuilds  = {{name, count, pts}, ...}
+    --     byPeriod   = {manha, tarde, noite, madrugada}  -- hora BRT }
+    local function BuildStatsReport(log, opts)
+        log = log or {}
+        opts = opts or {}
+        local topN = opts.topN or 3
+        local excludeRace = opts.excludeRace
+        local report = {
+            totalKills = 0, totalPts = 0, uniquePlayers = 0,
+            topRaces = {}, topClasses = {}, topGuilds = {},
+            byPeriod = { manha = 0, tarde = 0, noite = 0, madrugada = 0 },
+        }
+        local byRace, byClass, byGuild = {}, {}, {}
+        local uniq = {}
+        local function bump(bucket, key, pts)
+            local b = bucket[key]
+            if not b then b = { count = 0, pts = 0 }; bucket[key] = b end
+            b.count = b.count + 1
+            b.pts   = b.pts   + (pts or 0)
+        end
+        for _, k in ipairs(log) do
+            report.totalKills = report.totalKills + 1
+            report.totalPts   = report.totalPts   + (k.pts or 0)
+            if type(k.victim) == "string" and k.victim ~= "" then
+                uniq[k.victim] = true
+            end
+            if k.race and k.race ~= "" and (not excludeRace or k.race ~= excludeRace) then
+                bump(byRace, k.race, k.pts)
+            end
+            if k.class and k.class ~= "" then
+                bump(byClass, k.class, k.pts)
+            end
+            if k.guild and k.guild ~= "" then
+                bump(byGuild, k.guild, k.pts)
+            end
+            if type(k.at) == "number" then
+                local brt = k.at + BRT_OFFSET
+                local h = math.floor((brt % 86400) / 3600)
+                if     h < 6  then report.byPeriod.madrugada = report.byPeriod.madrugada + 1
+                elseif h < 12 then report.byPeriod.manha     = report.byPeriod.manha     + 1
+                elseif h < 18 then report.byPeriod.tarde     = report.byPeriod.tarde     + 1
+                else               report.byPeriod.noite     = report.byPeriod.noite     + 1
+                end
+            end
+        end
+        local n = 0
+        for _ in pairs(uniq) do n = n + 1 end
+        report.uniquePlayers = n
+
+        local function topList(bucket)
+            local arr = {}
+            for k, v in pairs(bucket) do
+                arr[#arr + 1] = { name = k, count = v.count, pts = v.pts }
+            end
+            table.sort(arr, function(a, b)
+                if a.count ~= b.count then return a.count > b.count end
+                return (a.pts or 0) > (b.pts or 0)
+            end)
+            local out = {}
+            for i = 1, math.min(topN, #arr) do out[i] = arr[i] end
+            return out
+        end
+        report.topRaces   = topList(byRace)
+        report.topClasses = topList(byClass)
+        report.topGuilds  = topList(byGuild)
+        return report
+    end
+
+    -- =================================================================
     -- GUI
     -- =================================================================
     local function MakeTexture(parent, r, g, b, a)
@@ -1285,19 +1421,24 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
         -- abas Semanal / Geral / Evento: a ativa fica com highlight travado
         if tabWeek and tabAll and tabEvent then
             tabWeek:UnlockHighlight(); tabAll:UnlockHighlight(); tabEvent:UnlockHighlight()
+            if tabStats then tabStats:UnlockHighlight() end
             if view == "week" then
                 tabWeek:LockHighlight()
             elseif view == "event" then
                 tabEvent:LockHighlight()
+            elseif view == "stats" then
+                if tabStats then tabStats:LockHighlight() end
             else
                 tabAll:LockHighlight()
             end
         end
 
-        -- badge do estado do evento (à direita das tabs)
+        -- badge do estado do evento (à direita das tabs) - só na aba Evento,
+        -- pra não quebrar o layout em Semanal/Geral/Stats quando um texto grande
+        -- como "CANCELADO" empurra os botões de admin pra fora do frame.
         local displayEvent = GetDisplayEvent()
         if eventStateBadge then
-            if not displayEvent then
+            if view ~= "event" or not displayEvent then
                 eventStateBadge:SetText("")
             elseif displayEvent.cancelled then
                 eventStateBadge:SetText("|cFFFF4040CANCELADO|r")
@@ -1311,7 +1452,11 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
         end
 
         if footerHint then
-            if view == "week" then
+            if view == "stats" then
+                local logN = #(GnomeHunterDB.killLog or {})
+                footerHint:SetText(("|cFF888888Dados do seu killLog local (%d entradas, max %d)|r"):format(
+                    logN, KILLLOG_MAX))
+            elseif view == "week" then
                 footerHint:SetText(("Semanal zera em |cFFFFD100%s|r (terça 12:00)"):format(
                     FormatDuration(SecondsToWeeklyReset())))
             elseif view == "event" and displayEvent then
@@ -1357,41 +1502,71 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
         for _, btn in ipairs({ btnSetBounty, btnSetGuildBounty, btnClearBounty, btnReset }) do
             btn:SetShown(officer)
         end
-        if btnCreateEvent then btnCreateEvent:SetShown(officer) end
+        -- Botões de criar/cancelar evento só na aba Evento (pra não disputar
+        -- espaço com o badge "CANCELADO" e empurrar botões pra fora do frame).
+        if btnCreateEvent then btnCreateEvent:SetShown(officer and view == "event") end
         if btnCancelEvent then
             local hasActive = GnomeHunterDB.activeEventId
                 and GnomeHunterDB.events[GnomeHunterDB.activeEventId]
                 and not GnomeHunterDB.events[GnomeHunterDB.activeEventId].finished
                 and not GnomeHunterDB.events[GnomeHunterDB.activeEventId].cancelled
-            btnCancelEvent:SetShown(officer and hasActive)
+            btnCancelEvent:SetShown(officer and hasActive and view == "event")
         end
         -- Help ocupa o lugar do Reset quando ele está escondido
         btnHelp:ClearAllPoints()
         btnHelp:SetPoint("LEFT", officer and btnReset or btnPublish, "RIGHT", 4, 0)
 
-        -- lista
-        local list = BuildRankingList(view)
-        for i = 1, #rankLines do
-            local line = rankLines[i]
-            local entry = list[i]
-            if entry then
-                local medal
-                if i == 1 then medal = "|cFFFFD100"      -- ouro
-                elseif i == 2 then medal = "|cFFC0C0C0"  -- prata
-                elseif i == 3 then medal = "|cFFCD7F32"  -- bronze
-                else medal = "|cFF888888" end
-                local nameColor = (entry.name == playerName) and "|cFFFFFF00" or "|cFFEEEEEE"
-                local scoreColor = (entry.name == playerName) and "|cFFFFD100" or "|cFFCCCCCC"
-                line.left:SetText(("%s#%d|r  %s%s|r"):format(medal, i, nameColor, entry.name))
-                line.right:SetText(("%s%d|r |cFF888888(%d)|r"):format(scoreColor, entry.kills, entry.count))
-                if entry.name == playerName then
-                    line.bg:Show()
-                else
-                    line.bg:Hide()
+        if view == "stats" then
+            -- Esconde o ranking normal e mostra o painel de stats.
+            for i = 1, #rankLines do rankLines[i]:Hide() end
+            if rhRight then rhRight:Hide() end
+            if statsPanel then
+                statsPanel:Show()
+                -- Toggle Meu|Guild: só Meu é clicável enquanto Fase 2 (sync agregado)
+                -- não existe. Guild stays disabled com tooltip explicando.
+                if tabScopeMine then
+                    tabScopeMine:UnlockHighlight()
+                    tabScopeMine:LockHighlight()  -- sempre ativo visual por enquanto
                 end
-                line:Show()
-            else
-                line:Hide()
+                local log = GnomeHunterDB.killLog or {}
+                local report = BuildStatsReport(log, { topN = 3, excludeRace = "Gnome" })
+                statsCardKills.value:SetText(("|cFFFFD100%d|r"):format(report.totalKills))
+                statsCardKills.label:SetText("kills")
+                statsCardPlayers.value:SetText(("|cFFFFD100%d|r"):format(report.uniquePlayers))
+                statsCardPlayers.label:SetText("players unicos")
+                statsCardPts.value:SetText(("|cFFFFD100%d|r"):format(report.totalPts))
+                statsCardPts.label:SetText("pontos")
+                statsPanel:FillSection(statsSecRaces,   report.topRaces,   RaceLabel)
+                statsPanel:FillSection(statsSecClasses, report.topClasses, ClassLabel)
+                statsPanel:FillSection(statsSecGuilds,  report.topGuilds,  function(n) return "<" .. n .. ">" end)
+            end
+        else
+            if statsPanel then statsPanel:Hide() end
+            if rhRight then rhRight:Show() end
+            -- lista
+            local list = BuildRankingList(view)
+            for i = 1, #rankLines do
+                local line = rankLines[i]
+                local entry = list[i]
+                if entry then
+                    local medal
+                    if i == 1 then medal = "|cFFFFD100"      -- ouro
+                    elseif i == 2 then medal = "|cFFC0C0C0"  -- prata
+                    elseif i == 3 then medal = "|cFFCD7F32"  -- bronze
+                    else medal = "|cFF888888" end
+                    local nameColor = (entry.name == playerName) and "|cFFFFFF00" or "|cFFEEEEEE"
+                    local scoreColor = (entry.name == playerName) and "|cFFFFD100" or "|cFFCCCCCC"
+                    line.left:SetText(("%s#%d|r  %s%s|r"):format(medal, i, nameColor, entry.name))
+                    line.right:SetText(("%s%d|r |cFF888888(%d)|r"):format(scoreColor, entry.kills, entry.count))
+                    if entry.name == playerName then
+                        line.bg:Show()
+                    else
+                        line.bg:Hide()
+                    end
+                    line:Show()
+                else
+                    line:Hide()
+                end
             end
         end
     end
@@ -1409,6 +1584,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
 
         rankFrame = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
         rankFrame:SetSize(360, 616)
+        rankFrame:SetScale(1.15)  -- amplia todo o conteúdo proporcionalmente
         rankFrame:SetPoint("CENTER")
         rankFrame:SetFrameStrata("DIALOG")
         if rankFrame.SetBackdrop then
@@ -1610,6 +1786,17 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
         tabEvent = MakeButton(rankFrame, "Evento", 56, 18)
         tabEvent:SetPoint("LEFT", tabAll, "RIGHT", 2, 0)
         tabEvent:SetScript("OnClick", function() SetView("event") end)
+
+        tabStats = MakeButton(rankFrame, "Stats", 46, 18)
+        tabStats:SetPoint("LEFT", tabEvent, "RIGHT", 2, 0)
+        tabStats:SetScript("OnClick", function() SetView("stats") end)
+        tabStats:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:AddLine("Estatisticas")
+            GameTooltip:AddLine("Breakdowns do seu killLog local: top racas, classes, guilds inimigas", 0.8, 0.8, 0.8, true)
+            GameTooltip:Show()
+        end)
+        tabStats:SetScript("OnLeave", function() GameTooltip:Hide() end)
         tabEvent:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             local e = GetDisplayEvent()
@@ -1635,7 +1822,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
 
         -- badge pequeno à direita das tabs (ATIVO / AGENDADO / ENCERRADO)
         eventStateBadge = rankFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        eventStateBadge:SetPoint("LEFT", tabEvent, "RIGHT", 6, 0)
+        eventStateBadge:SetPoint("LEFT", tabStats, "RIGHT", 6, 0)
         eventStateBadge:SetText("")
 
         -- Botões de criar/cancelar evento (só oficial, à direita do badge)
@@ -1665,7 +1852,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
         btnCancelEvent:SetScript("OnLeave", function() GameTooltip:Hide() end)
         btnCancelEvent:Hide()
 
-        local rhRight = rankFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        rhRight = rankFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         rhRight:SetPoint("RIGHT", rankHeader, "RIGHT", -10, 0)
         rhRight:SetText("|cFFFFD100KILLS|r |cFF888888(pts)|r")
 
@@ -1693,6 +1880,97 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             lineFrame.right = right
 
             rankLines[i] = lineFrame
+        end
+
+        -- STATS PANEL (aba Stats): ocupa a mesma área das rankLines.
+        -- Fica escondido quando view != "stats" e é mostrado em vez do ranking.
+        statsPanel = CreateFrame("Frame", nil, rankFrame)
+        statsPanel:SetPoint("TOPLEFT", 10, -318)
+        statsPanel:SetPoint("TOPRIGHT", -10, -318)
+        statsPanel:SetHeight(240)
+        statsPanel:Hide()
+
+        -- Toggle Meu|Guild no topo direito do painel (Guild desabilitado por ora)
+        tabScopeMine = MakeButton(statsPanel, "Meu", 44, 16)
+        tabScopeMine:SetPoint("TOPRIGHT", -52, 0)
+        tabScopeMine:SetScript("OnClick", function()
+            GnomeHunterDB.opts.statsScope = "mine"
+            RefreshRankFrame()
+        end)
+
+        tabScopeGuild = MakeButton(statsPanel, "Guild", 48, 16)
+        tabScopeGuild:SetPoint("LEFT", tabScopeMine, "RIGHT", 2, 0)
+        tabScopeGuild:Disable()
+        tabScopeGuild:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:AddLine("Em breve")
+            GameTooltip:AddLine("Fase 2: dados agregados da guild via sync entre clientes", 0.8, 0.8, 0.8, true)
+            GameTooltip:Show()
+        end)
+        tabScopeGuild:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+        -- 3 cards grandes no topo: KILLS, PLAYERS, PTS
+        local function MakeStatCard(xOff)
+            local card = CreateFrame("Frame", nil, statsPanel)
+            card:SetSize(108, 36)
+            card:SetPoint("TOPLEFT", xOff, -22)
+            local bg = MakeTexture(card, 0.12, 0.06, 0.06, 1)
+            bg:SetAllPoints()
+            local border = MakeTexture(card, 0.35, 0.1, 0.1, 1)
+            border:SetPoint("TOPLEFT", -1, 1); border:SetPoint("BOTTOMRIGHT", 1, -1)
+            border:SetDrawLayer("ARTWORK", -1)
+            local value = card:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+            value:SetPoint("TOP", 0, -3)
+            value:SetText("0")
+            local label = card:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+            label:SetPoint("BOTTOM", 0, 3)
+            label:SetText("--")
+            card.value, card.label = value, label
+            return card
+        end
+        statsCardKills   = MakeStatCard(0)
+        statsCardPlayers = MakeStatCard(113)
+        statsCardPts     = MakeStatCard(226)
+
+        -- Seção com título + 3 linhas (medalhas ouro/prata/bronze)
+        local MEDAL_COLOR = { "|cFFFFD100", "|cFFC0C0C0", "|cFFCD7F32" }
+        local MEDAL = { "1.", "2.", "3." }
+        local function MakeStatSection(yOff, headerText)
+            local header = statsPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            header:SetPoint("TOPLEFT", 0, yOff)
+            header:SetText("|cFFFF8C40" .. headerText .. "|r")
+            local lines = {}
+            for i = 1, 3 do
+                local ln = statsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                ln:SetPoint("TOPLEFT", 12, yOff - 14 - (i - 1) * 13)
+                ln:SetPoint("TOPRIGHT", -12, yOff - 14 - (i - 1) * 13)
+                ln:SetJustifyH("LEFT")
+                ln:SetText("")
+                lines[i] = ln
+            end
+            return { header = header, lines = lines }
+        end
+        statsSecRaces   = MakeStatSection(-72,  "TOP 3 RAÇAS (sem Gnome)")
+        statsSecClasses = MakeStatSection(-138, "TOP 3 CLASSES")
+        statsSecGuilds  = MakeStatSection(-204, "TOP 3 GUILDS INIMIGAS")
+        statsSecRaces.MEDAL_COLOR = MEDAL_COLOR
+        statsSecRaces.MEDAL = MEDAL
+
+        -- Helper usado em RefreshRankFrame pra preencher uma seção (racas/classes/guilds).
+        -- Expõe no statsPanel pra reuso.
+        statsPanel.FillSection = function(_, section, items, labelFn)
+            for i = 1, 3 do
+                local ln = section.lines[i]
+                local item = items and items[i]
+                if item then
+                    local color = MEDAL_COLOR[i] or "|cFF888888"
+                    local labelText = labelFn and labelFn(item.name) or item.name
+                    ln:SetText(("%s%s %s|r  |cFFCCCCCC- %d kills|r"):format(
+                        color, MEDAL[i], labelText, item.count))
+                else
+                    ln:SetText("|cFF555555--|r")
+                end
+            end
         end
 
         -- BOTTOM BUTTONS (4 botões de 78px, gap 4px -> 78*4 + 4*3 = 324, cabe em 340 internos)
@@ -2639,6 +2917,101 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             if GnomeHunterDB.lastKillAnnouncement then
                 Print("Último anúncio: " .. GnomeHunterDB.lastKillAnnouncement:sub(1, 80))
             end
+        elseif cmd == "stats" or cmd == "estatisticas" then
+            -- Breakdowns analíticos do killLog LOCAL (só seus kills).
+            -- Subcomandos: class, lvl, time, all (default).
+            local sub = (rest == "" and "all") or rest
+            local log = GnomeHunterDB.killLog or {}
+            if #log == 0 then
+                Print("Kill log vazio. Mate alguns gnomos primeiro!")
+                return
+            end
+            local function sortedBuckets(t, keyFmt)
+                local arr = {}
+                for k, v in pairs(t) do arr[#arr+1] = { key = k, n = v } end
+                table.sort(arr, function(a, b) return a.n > b.n end)
+                return arr
+            end
+            local function printBuckets(label, buckets, topN)
+                topN = topN or 10
+                if #buckets == 0 then
+                    Print(("|cFF888888  (nenhum dado de %s)|r"):format(label))
+                    return
+                end
+                for i = 1, math.min(topN, #buckets) do
+                    Print(("  %d. |cFFFFD100%s|r - %d kills"):format(i, buckets[i].key, buckets[i].n))
+                end
+            end
+
+            if sub == "class" or sub == "classe" or sub == "all" then
+                Print("|cFFFFD100=== Classes mais abatidas (top 10) ===|r")
+                local byClass = {}
+                local totalWithClass = 0
+                for _, k in ipairs(log) do
+                    if k.class then
+                        byClass[k.class] = (byClass[k.class] or 0) + 1
+                        totalWithClass = totalWithClass + 1
+                    end
+                end
+                local unknown = #log - totalWithClass
+                printBuckets("classe", sortedBuckets(byClass))
+                if unknown > 0 then
+                    Print(("|cFF888888  (%d kills sem classe registrada - versões anteriores a v2.10.0)|r"):format(unknown))
+                end
+            end
+
+            if sub == "lvl" or sub == "level" or sub == "nivel" or sub == "all" then
+                Print("|cFFFFD100=== Range de nivel (todos os kills) ===|r")
+                local ranges = { ["1-19"] = 0, ["20-39"] = 0, ["40-49"] = 0,
+                                 ["50-59"] = 0, ["60"] = 0, ["?"] = 0 }
+                local order = { "1-19", "20-39", "40-49", "50-59", "60", "?" }
+                for _, k in ipairs(log) do
+                    local l = k.lvl
+                    if type(l) ~= "number" or l <= 0 then
+                        ranges["?"] = ranges["?"] + 1
+                    elseif l <= 19 then ranges["1-19"] = ranges["1-19"] + 1
+                    elseif l <= 39 then ranges["20-39"] = ranges["20-39"] + 1
+                    elseif l <= 49 then ranges["40-49"] = ranges["40-49"] + 1
+                    elseif l <= 59 then ranges["50-59"] = ranges["50-59"] + 1
+                    else              ranges["60"]    = ranges["60"]    + 1 end
+                end
+                for _, r in ipairs(order) do
+                    Print(("  |cFFFFD100%s|r - %d kills"):format(r, ranges[r]))
+                end
+            end
+
+            if sub == "time" or sub == "hora" or sub == "all" then
+                Print("|cFFFFD100=== Por periodo do dia (hora do servidor em BRT) ===|r")
+                local periods = { manha = 0, tarde = 0, noite = 0, madrugada = 0 }
+                for _, k in ipairs(log) do
+                    if type(k.at) == "number" then
+                        local brt = k.at + BRT_OFFSET
+                        local h = math.floor((brt % 86400) / 3600)
+                        if     h < 6  then periods.madrugada = periods.madrugada + 1
+                        elseif h < 12 then periods.manha     = periods.manha + 1
+                        elseif h < 18 then periods.tarde     = periods.tarde + 1
+                        else               periods.noite     = periods.noite + 1 end
+                    end
+                end
+                Print(("  |cFFFFD100Manha (6-12):|r    %d kills"):format(periods.manha))
+                Print(("  |cFFFFD100Tarde (12-18):|r   %d kills"):format(periods.tarde))
+                Print(("  |cFFFFD100Noite (18-24):|r   %d kills"):format(periods.noite))
+                Print(("  |cFFFFD100Madrugada (0-6):|r %d kills"):format(periods.madrugada))
+            end
+
+            if sub == "race" or sub == "raca" or sub == "all" then
+                Print("|cFFFFD100=== Racas mais abatidas (top 10) ===|r")
+                local byRace = {}
+                for _, k in ipairs(log) do
+                    if k.race then byRace[k.race] = (byRace[k.race] or 0) + 1 end
+                end
+                printBuckets("raca", sortedBuckets(byRace))
+            end
+
+            if sub == "all" then
+                Print(("|cFFFFD100=== Total ===|r %d kills registrados no log local"):format(#log))
+            end
+
         elseif cmd == "diag" or cmd == "diagnose" then
             -- Subcomando "kill": simula o fluxo exato do RegisterKill com valores
             -- fake, pra reproduzir o bug de PARTY_KILL sem precisar matar alguém.
@@ -2782,6 +3155,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             Print("  /gnomo deathannounce    - liga/desliga anúncio de MORTE em open-world PvP (default OFF)")
             Print("  /gnomo autoedit         - se o announce nao chegar em 3s, auto-abre o chat (default OFF)")
             Print("  /gnomo diag             - diagnóstico do kill announce (3 testes isolados + log)")
+            Print("  /gnomo stats [class|lvl|time|race|all] - estatisticas analiticas do seu kill log")
             Print("  /gnomo minimap          - mostra/oculta botão no minimap")
             Print("  /gnomo testalert        - dispara um alerta de teste")
             Print("  /gnomo bounty <nome completo> [raça entre colchetes]  - define player bounty (oficial)")
@@ -2965,6 +3339,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             local name  = guidName[targetGUID]
             local gname = guidGuild[targetGUID]
             local lvl   = guidLevel[targetGUID]
+            local class = guidClass[targetGUID]
 
             local pb = GnomeHunterDB.bounty
             local gb = GnomeHunterDB.guildBounty
@@ -2974,27 +3349,37 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
                 and string.lower(gname) == string.lower(gb.name)
 
             if race == "Gnome" or isPlayerBounty or isGuildBounty then
-                RegisterKill(name or "um inimigo", race, gname, lvl)
+                RegisterKill(name or "um inimigo", race, gname, lvl, class)
                 RefreshRankFrame()
                 guidRace[targetGUID]  = nil
                 guidName[targetGUID]  = nil
                 guidGuild[targetGUID] = nil
                 guidLevel[targetGUID] = nil
+                guidClass[targetGUID] = nil
             end
 
         elseif event == "CHAT_MSG_GUILD" then
             -- Detector de echo do próprio anúncio. arg1 = texto da msg, arg2 = autor
             -- com realm ("Nome-Realm" ou só "Nome"). Extraímos só o nome.
-            local msgText = arg1
-            local authorFull = arg2 or ""
+            -- Em BG, arg2 pode ser um secret string value (tainting proteção) - envolve
+            -- com Readable() pra não disparar erro Lua ao chamar string.match.
+            local msgText = Readable(arg1)
+            local authorFull = Readable(arg2) or ""
+            if type(msgText) ~= "string" or type(authorFull) ~= "string" then return end
             local authorName = string.match(authorFull, "^([^-]+)") or authorFull
-            if type(msgText) == "string" and authorName ~= "" then
+            if msgText ~= "" and authorName ~= "" then
                 NoteGuildChatEcho(msgText, authorName)
             end
 
         elseif event == "CHAT_MSG_ADDON" then
-            local prefix, message, channel, sender = arg1, arg2, arg3, arg4
-            if prefix ~= ADDON_PREFIX or not sender then return end
+            -- Em BG, prefix/message/sender podem ser secret string values. Envolve
+            -- com Readable() pra evitar erro Lua em string.match/find subsequente.
+            local prefix  = Readable(arg1)
+            local message = Readable(arg2)
+            local channel = Readable(arg3)
+            local sender  = Readable(arg4)
+            if prefix ~= ADDON_PREFIX or type(sender) ~= "string" or sender == "" then return end
+            if type(message) ~= "string" then return end
             local senderName = string.match(sender, "^([^-]+)") or sender
             if senderName == playerName then return end
             local cmd = string.match(message, "^([^:]+):")
@@ -3286,7 +3671,20 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
     _G.SLASH_GNOMEHUNTER3 = "/gnomehunter"
     SlashCmdList["GNOMEHUNTER"] = SlashHandler
 
-    self:SetScript("OnEvent", MainHandler)
+    -- Wrapper pcall ao redor do MainHandler como ultima linha de defesa
+    -- contra erros Lua causados por secret values ou outros edge cases em BG.
+    -- Loga a falha no chat local (throttled) em vez de propagar pro WoW.
+    local lastMainHandlerErrorAt = -math.huge
+    self:SetScript("OnEvent", function(frame, event, a1, a2, a3, a4)
+        local ok, err = pcall(MainHandler, frame, event, a1, a2, a3, a4)
+        if not ok then
+            local now = GetTime and GetTime() or 0
+            if now - lastMainHandlerErrorAt >= 30 then
+                lastMainHandlerErrorAt = now
+                Print(("|cFFFF4040MainHandler erro em %s:|r %s"):format(event, tostring(err)))
+            end
+        end
+    end)
 
     local function SafeReg(evt)
         local ok = pcall(self.RegisterEvent, self, evt)
