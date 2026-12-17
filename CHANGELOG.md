@@ -7,6 +7,28 @@ The GitHub Actions release workflow reads the section matching the release tag
 (e.g. tag `v2.5.0` → section `## [2.5.0]`) and uploads it to CurseForge as the
 changelog for that file. Keep the header format exactly as `## [X.Y.Z] - YYYY-MM-DD`.
 
+## [2.11.0] - 2026-12-13
+
+### Added
+- **Nova aba "Stats" na UI** (ao lado de Semanal/Geral/Evento) com breakdowns visuais do seu killLog local:
+  - **3 cards no topo**: total de kills, players únicos abatidos, pontos totais.
+  - **Top 3 raças** (excluindo Gnome, por ser o alvo óbvio) com medalhas ouro/prata/bronze.
+  - **Top 3 classes** mais abatidas (Warrior, Mage, Priest, etc.) com nomes em PT.
+  - **Top 3 guilds inimigas** — contagem de kills por guild do alvo.
+  - **Toggle Meu|Guild** no topo direito do painel. "Meu" (dados locais) é default e está funcional. "Guild" fica desabilitado com tooltip "em breve" — Fase 2 vai adicionar sync agregado entre clientes.
+- **Guild do alvo agora é persistida em `GnomeHunterDB.killLog[i].guild`**. Kills anteriores (v2.10.x e antes) não tinham esse campo, então o Top 3 Guilds só reflete kills feitos a partir desta versão.
+
+### Changed
+- `rankView` aceita os valores `week|all|event|stats` (antes só `week|all` eram aceitos, então uma seleção de `stats` sobreviveria a `/reload`).
+- Adiciona `BuildStatsReport(log, opts)` como função reutilizável — usada tanto pela aba Stats quanto pelo `/gnomo stats` no futuro (slash ainda calcula tudo inline; migração opcional).
+
+### UI
+- **Janela do addon 15% maior** (`SetScale(1.15)`) pra melhor leitura dos cards e listas.
+- **Badge do estado do evento e botões `+ Novo` / `Cancelar` agora só aparecem na aba Evento** — antes, um evento cancelado mostrava o badge "CANCELADO" nas outras abas e empurrava o botão `+ Novo` pra fora do frame. Fix do overflow horizontal causado pela adição da tab Stats.
+
+### Tests
+- `tests/test_stats.lua` cobre casos: log vazio, exclusão de raça, topN, períodos do dia, entries parciais (sem race/class/guild).
+
 ## [2.10.2] - 2026-12-07
 
 ### Fixed
