@@ -1433,10 +1433,12 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
             end
         end
 
-        -- badge do estado do evento (à direita das tabs)
+        -- badge do estado do evento (à direita das tabs) - só na aba Evento,
+        -- pra não quebrar o layout em Semanal/Geral/Stats quando um texto grande
+        -- como "CANCELADO" empurra os botões de admin pra fora do frame.
         local displayEvent = GetDisplayEvent()
         if eventStateBadge then
-            if not displayEvent then
+            if view ~= "event" or not displayEvent then
                 eventStateBadge:SetText("")
             elseif displayEvent.cancelled then
                 eventStateBadge:SetText("|cFFFF4040CANCELADO|r")
@@ -1500,13 +1502,15 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
         for _, btn in ipairs({ btnSetBounty, btnSetGuildBounty, btnClearBounty, btnReset }) do
             btn:SetShown(officer)
         end
-        if btnCreateEvent then btnCreateEvent:SetShown(officer) end
+        -- Botões de criar/cancelar evento só na aba Evento (pra não disputar
+        -- espaço com o badge "CANCELADO" e empurrar botões pra fora do frame).
+        if btnCreateEvent then btnCreateEvent:SetShown(officer and view == "event") end
         if btnCancelEvent then
             local hasActive = GnomeHunterDB.activeEventId
                 and GnomeHunterDB.events[GnomeHunterDB.activeEventId]
                 and not GnomeHunterDB.events[GnomeHunterDB.activeEventId].finished
                 and not GnomeHunterDB.events[GnomeHunterDB.activeEventId].cancelled
-            btnCancelEvent:SetShown(officer and hasActive)
+            btnCancelEvent:SetShown(officer and hasActive and view == "event")
         end
         -- Help ocupa o lugar do Reset quando ele está escondido
         btnHelp:ClearAllPoints()
@@ -1580,6 +1584,7 @@ BOOT:SetScript("OnEvent", function(self, event, loadedName)
 
         rankFrame = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
         rankFrame:SetSize(360, 616)
+        rankFrame:SetScale(1.15)  -- amplia todo o conteúdo proporcionalmente
         rankFrame:SetPoint("CENTER")
         rankFrame:SetFrameStrata("DIALOG")
         if rankFrame.SetBackdrop then

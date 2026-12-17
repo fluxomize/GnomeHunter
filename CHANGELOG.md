@@ -22,6 +22,10 @@ changelog for that file. Keep the header format exactly as `## [X.Y.Z] - YYYY-MM
 - `rankView` aceita os valores `week|all|event|stats` (antes só `week|all` eram aceitos, então uma seleção de `stats` sobreviveria a `/reload`).
 - Adiciona `BuildStatsReport(log, opts)` como função reutilizável — usada tanto pela aba Stats quanto pelo `/gnomo stats` no futuro (slash ainda calcula tudo inline; migração opcional).
 
+### UI
+- **Janela do addon 15% maior** (`SetScale(1.15)`) pra melhor leitura dos cards e listas.
+- **Badge do estado do evento e botões `+ Novo` / `Cancelar` agora só aparecem na aba Evento** — antes, um evento cancelado mostrava o badge "CANCELADO" nas outras abas e empurrava o botão `+ Novo` pra fora do frame. Fix do overflow horizontal causado pela adição da tab Stats.
+
 ### Tests
 - `tests/test_stats.lua` cobre casos: log vazio, exclusão de raça, topN, períodos do dia, entries parciais (sem race/class/guild).
 
